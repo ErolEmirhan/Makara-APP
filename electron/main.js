@@ -1,12 +1,78 @@
 const { app, BrowserWindow, ipcMain, Menu, dialog, webContents, net, shell } = require('electron');
 const crypto = require('crypto');
 
-// Tek kopya: kasa zaten açıksa ikinci açılış hiçbir şey başlatmadan hemen kapanır
-// (aksi halde aynı sunucu portunu açmaya çalışıp "JavaScript error" veriyordu).
+// ── Tek kopya + takılı kopya kurtarma ───────────────────────────────────────
+// Kasa zaten açıksa ikinci açılış yeni sunucu başlatmaz; açık olan pencereyi öne getirir.
+// Açık olan kopya donmuş / penceresiz kalmışsa (tıklayınca "hiçbir şey olmuyor" durumu)
+// ikinci açılış onu cevap vermediği için kapatır ve kasayı temiz şekilde yeniden başlatır.
+const INSTANCE_ACK_FILE = (() => {
+  try { return require('path').join(app.getPath('userData'), 'kasa-instance-ack.json'); } catch (_) { return null; }
+})();
+const INSTANCE_HEARTBEAT_FILE = (() => {
+  try { return require('path').join(app.getPath('userData'), 'kasa-instance-heartbeat.json'); } catch (_) { return null; }
+})();
 const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
-  app.exit(0);
-  process.exit(0);
+  const startedAt = Date.now();
+  const fsEarly = require('fs');
+  const readJsonSafe = (file) => {
+    try { return JSON.parse(fsEarly.readFileSync(file, 'utf8')); } catch (_) { return null; }
+  };
+  const logEarly = (msg) => {
+    try {
+      const file = require('path').join(app.getPath('userData'), 'kasa-baslatma.log');
+      fsEarly.appendFileSync(file, `[${new Date().toISOString()}] ${msg}\n`);
+    } catch (_) {}
+  };
+  const waitForAck = () => {
+    const ack = INSTANCE_ACK_FILE ? readJsonSafe(INSTANCE_ACK_FILE) : null;
+    if (ack && Number(ack.at) >= startedAt - 500) {
+      app.exit(0);
+      process.exit(0);
+      return;
+    }
+    if (Date.now() - startedAt < 9000) {
+      setTimeout(waitForAck, 250);
+      return;
+    }
+    // Açık kopya 9 sn içinde cevap vermedi: donmuş ya da penceresiz kalmış → kapat, temiz başlat
+    const hb = INSTANCE_HEARTBEAT_FILE ? readJsonSafe(INSTANCE_HEARTBEAT_FILE) : null;
+    logEarly(`Açık kasa kopyası cevap vermedi (pid ${hb?.pid || '-'}); kapatılıp yeniden başlatılıyor`);
+    try {
+      if (process.platform === 'win32') {
+        const { spawnSync: spawnSyncEarly } = require('child_process');
+        const exe = require('path').basename(process.execPath);
+        // Aynı programın (kasa) diğer kopyalarını kapat; bu kopyayı ve onun yan süreçlerini koru.
+        // Kayıttaki pid başka bir programa geçmiş olabilir: yalnızca adı kasa programı olanlar kapatılır.
+        const ps = [
+          `$self = ${process.pid}`,
+          `$name = '${exe.replace(/'/g, "''")}'`,
+          '$all = Get-CimInstance Win32_Process -Filter ("Name=\'" + $name + "\'")',
+          '$mine = @($self) + @($all | Where-Object { $_.ParentProcessId -eq $self } | ForEach-Object { $_.ProcessId })',
+          '$all | Where-Object { $mine -notcontains $_.ProcessId } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }'
+        ].join('; ');
+        const r = spawnSyncEarly('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ps], { windowsHide: true, timeout: 15000 });
+        if (r.status !== 0 && hb?.pid && Number(hb.pid) !== process.pid) {
+          // PowerShell açılamazsa: kayıttaki pid kasa programıysa onu kapat
+          const list = spawnSyncEarly('tasklist', ['/FI', `PID eq ${hb.pid}`, '/FO', 'CSV', '/NH'], { windowsHide: true, encoding: 'utf8', timeout: 8000 });
+          if (String(list.stdout || '').toLowerCase().includes(exe.toLowerCase())) {
+            spawnSyncEarly('taskkill', ['/F', '/T', '/PID', String(hb.pid)], { windowsHide: true, timeout: 8000 });
+          }
+        }
+      } else if (hb?.pid && Number(hb.pid) !== process.pid) {
+        process.kill(Number(hb.pid), 'SIGKILL');
+      }
+    } catch (error) {
+      logEarly(`Takılı kopya kapatılamadı: ${error?.message || error}`);
+    }
+    setTimeout(() => {
+      app.relaunch();
+      app.exit(0);
+    }, 1200);
+  };
+  waitForAck();
+  // CommonJS: bu kopya kasanın geri kalanını (sunucu, pencere, Firebase) hiç başlatmaz
+  return;
 }
 const { autoUpdater } = require('electron-updater');
 const path = require('path');
@@ -716,6 +782,26 @@ function initDatabase() {
   dbPath = path.join(app.getPath('userData'), 'makara-db.json');
   
   // Veritabanını yükle veya yeni oluştur
+  // Asıl dosya bozuksa (yarım yazım) son sağlam yedekten aç: yerel satış / masa verisi kaybolmasın
+  const readDbFile = (file) => {
+    try {
+      if (!fs.existsSync(file)) return null;
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch (error) {
+      console.error(`Veritabanı dosyası okunamadı (${path.basename(file)}):`, error.message);
+      return null;
+    }
+  };
+  if (fs.existsSync(dbPath) && !readDbFile(dbPath)) {
+    const backup = readDbFile(`${dbPath}.bak`);
+    try { fs.copyFileSync(dbPath, `${dbPath}.bozuk-${Date.now()}`); } catch (_) {}
+    if (backup) {
+      try { fs.copyFileSync(`${dbPath}.bak`, dbPath); } catch (_) {}
+      writeLog('makara-db.json bozuktu; son yedekten (makara-db.json.bak) açıldı');
+    }
+  }
+
   if (fs.existsSync(dbPath)) {
     try {
       const data = fs.readFileSync(dbPath, 'utf8');
@@ -846,19 +932,57 @@ function initDefaultData() {
 /** Geçmiş adisyon listesi. Satış yazılınca saveDatabase sıfırlar; sonraki okuma bir kez kurar. */
 let adisyonHistoryCache = null;
 
+/**
+ * Güvenli yazma: önce geçici dosyaya yazılır, sonra asıl dosyanın yerine geçer.
+ * Elektrik kesintisi / kapanma yazmanın ortasına denk gelse bile makara-db.json yarım kalmaz.
+ * Ayrıca 10 dakikada bir son sağlam kopya makara-db.json.bak olarak saklanır.
+ */
+let dbWriteSeq = 0;
+let lastDbBackupAt = 0;
+function backupDatabaseFileIfDue() {
+  const now = Date.now();
+  if (now - lastDbBackupAt < 10 * 60 * 1000) return;
+  lastDbBackupAt = now;
+  try {
+    if (fs.existsSync(dbPath)) fs.copyFileSync(dbPath, `${dbPath}.bak`);
+  } catch (_) {}
+}
+
 function saveDatabase() {
   adisyonHistoryCache = null;
   if (saveDatabaseTimer) clearTimeout(saveDatabaseTimer);
   saveDatabaseTimer = setTimeout(() => {
     saveDatabaseTimer = null;
+    let payload;
     try {
-      const payload = JSON.stringify(db, null, 2);
-      fs.writeFile(dbPath, payload, 'utf8', (err) => {
-        if (err) console.error('Veritabanı kaydedilemedi:', err);
-      });
+      payload = JSON.stringify(db, null, 2);
     } catch (error) {
       console.error('Veritabanı serileştirilemedi:', error);
+      return;
     }
+    const seq = ++dbWriteSeq;
+    const tmp = `${dbPath}.${seq}.tmp`;
+    backupDatabaseFileIfDue();
+    fs.writeFile(tmp, payload, 'utf8', (err) => {
+      if (err) {
+        console.error('Veritabanı kaydedilemedi:', err);
+        fs.unlink(tmp, () => {});
+        return;
+      }
+      // Daha yeni bir yazım başladıysa bu eski kopyayı asıl dosyanın üzerine koyma
+      if (seq !== dbWriteSeq) {
+        fs.unlink(tmp, () => {});
+        return;
+      }
+      fs.rename(tmp, dbPath, (renameErr) => {
+        if (!renameErr) return;
+        // Dosya kilitliyse (antivirüs vb.) doğrudan yaz
+        fs.writeFile(dbPath, payload, 'utf8', (e2) => {
+          if (e2) console.error('Veritabanı kaydedilemedi:', e2);
+        });
+        fs.unlink(tmp, () => {});
+      });
+    });
   }, 900);
 }
 
@@ -868,10 +992,26 @@ function flushSaveDatabaseSync() {
     clearTimeout(saveDatabaseTimer);
     saveDatabaseTimer = null;
   }
+  if (!dbPath) return;
+  let payload;
   try {
-    fs.writeFileSync(dbPath, JSON.stringify(db, null, 2), 'utf8');
+    payload = JSON.stringify(db, null, 2);
   } catch (error) {
-    console.error('Veritabanı kaydedilemedi:', error);
+    console.error('Veritabanı serileştirilemedi:', error);
+    return;
+  }
+  dbWriteSeq += 1; // bekleyen eski asenkron yazım bunun üzerine yazmasın
+  const tmp = `${dbPath}.sync.tmp`;
+  try {
+    fs.writeFileSync(tmp, payload, 'utf8');
+    fs.renameSync(tmp, dbPath);
+  } catch (error) {
+    try {
+      fs.writeFileSync(dbPath, payload, 'utf8');
+    } catch (e2) {
+      console.error('Veritabanı kaydedilemedi:', e2);
+    }
+    try { fs.unlinkSync(tmp); } catch (_) {}
   }
 }
 
@@ -1911,6 +2051,20 @@ function createWindow() {
   });
 
   guardNavigation(mainWindow);
+
+  // Arayüz çökerse (şeffaf pencerede hiçbir şey görünmez) kendini yeniden yüklesin
+  let lastUiRecoverAt = 0;
+  const recoverUi = (why) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const now = Date.now();
+    if (now - lastUiRecoverAt < 5000) return;
+    lastUiRecoverAt = now;
+    writeLog(`Kasa arayüzü yeniden yükleniyor (${why})`);
+    loadMainUi(mainWindow).catch((error) => writeLog(`Kasa arayüzü yüklenemedi: ${error.message}`));
+  };
+  mainWindow.webContents.on('render-process-gone', (_e, details) => {
+    recoverUi(`arayüz kapandı: ${details?.reason || '-'}`);
+  });
 
   if ((process.env.NODE_ENV === 'development' || !app.isPackaged) && !process.env.MAKARA_UI_URL) {
     mainWindow.loadURL('http://localhost:5173');
@@ -7694,6 +7848,8 @@ function generateReceiptHTML(receiptData) {
 }
 
 app.whenReady().then(() => {
+  writeInstanceHeartbeat();
+  setInterval(writeInstanceHeartbeat, 3000);
   // Müzik yardımcısı (telefondan müzik aç/kapa) arkada hazır dursun: ilk dokunuş da hızlı olsun
   setTimeout(() => warmKasaMusicHelper(), 15000);
   loadBranchSettings();
@@ -7771,9 +7927,63 @@ function bringMainWindowToFront() {
   }, 350);
 }
 
-// İkinci açılış denemesinde açık olan kasa penceresini öne getir
+/** Yeni açılan kopyaya "buradayım" cevabı: cevap gelmezse o kopya bu kopyayı takılı sayıp yeniden başlatır */
+function writeInstanceAck() {
+  try {
+    if (INSTANCE_ACK_FILE) fs.writeFileSync(INSTANCE_ACK_FILE, JSON.stringify({ pid: process.pid, at: Date.now() }));
+  } catch (_) {}
+}
+
+/** Çalışan kopyanın nabzı (takılı kopyayı bulmak için pid) */
+function writeInstanceHeartbeat() {
+  try {
+    if (INSTANCE_HEARTBEAT_FILE) {
+      fs.writeFileSync(INSTANCE_HEARTBEAT_FILE, JSON.stringify({ pid: process.pid, at: Date.now(), version: app.getVersion() }));
+    }
+  } catch (_) {}
+}
+
+/** Pencere ekranların dışında kaldıysa (çıkarılmış ikinci monitör vb.) ana ekrana getir */
+function ensureMainWindowOnScreen() {
+  try {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isFullScreen() || mainWindow.isKiosk()) return;
+    const { screen } = require('electron');
+    const b = mainWindow.getBounds();
+    const visible = screen.getAllDisplays().some((d) => {
+      const a = d.workArea;
+      const w = Math.min(b.x + b.width, a.x + a.width) - Math.max(b.x, a.x);
+      const h = Math.min(b.y + b.height, a.y + a.height) - Math.max(b.y, a.y);
+      return w > 200 && h > 150;
+    });
+    if (!visible) {
+      const a = screen.getPrimaryDisplay().workArea;
+      mainWindow.setBounds({ x: a.x, y: a.y, width: a.width, height: a.height });
+      writeLog('Kasa penceresi ekran dışındaydı, ana ekrana alındı');
+    }
+  } catch (_) {}
+}
+
+// İkinci açılış denemesinde (kasa simgesine tekrar tıklama): açık kasayı öne getir.
+// Pencere kapanmış / arayüz çökmüşse yeniden kurar, böylece tıklayınca kasa mutlaka görünür.
 app.on('second-instance', () => {
-  bringMainWindowToFront();
+  writeInstanceAck();
+  try {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      writeLog('İkinci açılış: kasa penceresi yoktu, yeniden açılıyor');
+      createWindow();
+      return;
+    }
+    const wc = mainWindow.webContents;
+    if (wc && (wc.isCrashed() || !wc.getURL())) {
+      writeLog('İkinci açılış: kasa arayüzü çökmüş/boş, yeniden yükleniyor');
+      loadMainUi(mainWindow).catch((error) => writeLog(`Kasa arayüzü yüklenemedi: ${error.message}`));
+    }
+    ensureMainWindowOnScreen();
+    bringMainWindowToFront();
+  } catch (error) {
+    writeLog(`İkinci açılış hatası: ${error?.message || error}`);
+  }
 });
 
 app.on('window-all-closed', () => {
@@ -7783,9 +7993,17 @@ app.on('window-all-closed', () => {
   }
 });
 
+let quitFailsafeTimer = null;
 app.on('before-quit', () => {
   try { if (kasaMusicProc) kasaMusicProc.kill(); } catch (_) {}
   flushSaveDatabaseSync();
+  // Kapanış bir şeye takılırsa arkada görünmez kasa kalmasın (sonraki açılış "açılmıyor" olurdu)
+  if (!quitFailsafeTimer) {
+    quitFailsafeTimer = setTimeout(() => {
+      try { flushSaveDatabaseSync(); } catch (_) {}
+      app.exit(0);
+    }, 5000);
+  }
 });
 
 // Uygulamayı kapat

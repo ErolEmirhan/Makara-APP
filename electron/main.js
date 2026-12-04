@@ -31,7 +31,10 @@ if (!gotTheLock) {
       process.exit(0);
       return;
     }
-    if (Date.now() - startedAt < 9000) {
+    // Açık kopyanın ana döngüsü çalışıyorsa (nabız taze) açılışı sürüyor olabilir: daha uzun bekle
+    const hbNow = INSTANCE_HEARTBEAT_FILE ? readJsonSafe(INSTANCE_HEARTBEAT_FILE) : null;
+    const alive = hbNow && Date.now() - Number(hbNow.at) < 5000;
+    if (Date.now() - startedAt < (alive ? 20000 : 9000)) {
       setTimeout(waitForAck, 250);
       return;
     }
@@ -2078,8 +2081,10 @@ function createWindow() {
   }
 
   // Pencere kapatıldığında
+  const thisWindow = mainWindow;
   mainWindow.on('closed', () => {
-    mainWindow = null;
+    // Yalnızca kapanan pencere o anki kasa penceresiyse boşalt (eski pencere yenisini silmesin)
+    if (mainWindow === thisWindow) mainWindow = null;
   });
 
   // Görev çubuğundan / Alt+Tab ile geri gelince tam ekran + kiosk'a dön ve öne çık
@@ -6553,10 +6558,6 @@ ipcMain.handle('print-receipt', async (event, receiptData) => {
   console.log('📄 ReceiptData:', JSON.stringify(receiptData, null, 2));
   
   try {
-    if (!mainWindow) {
-      console.error('❌ Ana pencere bulunamadı');
-      return { success: false, error: 'Ana pencere bulunamadı' };
-    }
 
     // CashierOnly kontrolü - eğer sadece kasa yazıcısından yazdırılacaksa kategori bazlı yazdırma yapma
     const cashierOnly = receiptData.cashierOnly || false;
@@ -7849,7 +7850,10 @@ function generateReceiptHTML(receiptData) {
 
 app.whenReady().then(() => {
   writeInstanceHeartbeat();
-  setInterval(writeInstanceHeartbeat, 3000);
+  setInterval(() => {
+    writeInstanceHeartbeat();
+    if (!mainWindow || mainWindow.isDestroyed()) adoptMainWindowIfLost();
+  }, 3000);
   // Müzik yardımcısı (telefondan müzik aç/kapa) arkada hazır dursun: ilk dokunuş da hızlı olsun
   setTimeout(() => warmKasaMusicHelper(), 15000);
   loadBranchSettings();
@@ -7964,11 +7968,34 @@ function ensureMainWindowOnScreen() {
   } catch (_) {}
 }
 
+/**
+ * mainWindow değişkeni boşaldı ama kasa penceresi hâlâ açıksa onu yeniden "ana pencere" yap
+ * (pencereye giden bildirimler ve yazdırma akışı kopmasın).
+ */
+function adoptMainWindowIfLost() {
+  if (mainWindow && !mainWindow.isDestroyed()) return mainWindow;
+  const candidate = BrowserWindow.getAllWindows().find((w) => {
+    try {
+      if (w.isDestroyed() || !w.isVisible()) return false;
+      const url = w.webContents.getURL() || '';
+      return url.startsWith('https://makaraapp.vercel.app') || url.startsWith('http://localhost') || /dist[\\/]index\.html/.test(url);
+    } catch (_) {
+      return false;
+    }
+  });
+  if (candidate) {
+    mainWindow = candidate;
+    writeLog('Kasa penceresi bağlantısı kopmuştu, açık pencereye yeniden bağlandı');
+  }
+  return mainWindow;
+}
+
 // İkinci açılış denemesinde (kasa simgesine tekrar tıklama): açık kasayı öne getir.
 // Pencere kapanmış / arayüz çökmüşse yeniden kurar, böylece tıklayınca kasa mutlaka görünür.
 app.on('second-instance', () => {
   writeInstanceAck();
   try {
+    adoptMainWindowIfLost();
     if (!mainWindow || mainWindow.isDestroyed()) {
       writeLog('İkinci açılış: kasa penceresi yoktu, yeniden açılıyor');
       createWindow();
@@ -8596,10 +8623,6 @@ ipcMain.handle('print-adisyon', async (event, adisyonData) => {
       return r;
     }
 
-    if (!mainWindow) {
-      console.error('❌ Ana pencere bulunamadı');
-      return { success: false, error: 'Ana pencere bulunamadı' };
-    }
     
     // Normal kategori bazlı adisyon yazdırma (online sipariş için QR kod kategori bazlı adisyonun en altına eklenecek)
     await printAdisyonByCategory(items, adisyonData);

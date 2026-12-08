@@ -19,6 +19,7 @@
   <!-- Firebase SDK (Compat Version) -->
   <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
   
   <script>
     // Cache ve Service Worker Temizleme - Her deploy'da güncel versiyonu yükle
@@ -217,6 +218,65 @@
       }
     };
 
+    // Makara Bosna: kendi adisyon sistemi (makara-bosna). Bağlantı bilgisi Bosna sitesinden okunur;
+    // veriler yalnızca Mfp yönetici şifresiyle açılan patron hesabına açıktır (Firestore kuralları).
+    const BOSNA_PATRON_URL = 'https://makara-bosna.web.app/patron.json';
+    BRANCH_CONFIGS.bosna = {
+      key: 'bosna',
+      label: 'Makara Bosna',
+      singleApp: true,
+      needsAuth: true,
+      mainFirebase: (() => { try { return JSON.parse(localStorage.getItem('bosnaPatronCfg') || 'null'); } catch (_) { return null; } })(),
+      tablesFirebase: null,
+      onlineFirebase: null
+    };
+    let bosnaPin = null;
+    const isBosnaBranch = () => activeBranchKey === 'bosna';
+
+    async function loadBosnaConfig() {
+      try {
+        const r = await fetch(BOSNA_PATRON_URL + '?t=' + Date.now(), { cache: 'no-store' });
+        if (r.ok) {
+          const c = await r.json();
+          if (c && c.apiKey && c.projectId) {
+            localStorage.setItem('bosnaPatronCfg', JSON.stringify(c));
+            BRANCH_CONFIGS.bosna.mainFirebase = c;
+          }
+        }
+      } catch (e) {
+        console.warn('Bosna bağlantı bilgisi alınamadı', e);
+      }
+      return BRANCH_CONFIGS.bosna.mainFirebase;
+    }
+
+    /** Bosna verisine erişmeden önce patron hesabıyla oturum açar (oturum telefonda kalır). */
+    async function ensureBosnaReady() {
+      const cfg = BRANCH_CONFIGS.bosna.mainFirebase || await loadBosnaConfig();
+      if (!cfg) {
+        if (typeof showToast === 'function') showToast('error', 'Makara Bosna', 'Bosna sistemine ulaşılamadı. İnternet bağlantısını kontrol edin.');
+        return false;
+      }
+      if (!BRANCH_CONFIGS.bosna.mainFirebase || !localStorage.getItem('bosnaPatronCfgFresh')) {
+        loadBosnaConfig().then(() => localStorage.setItem('bosnaPatronCfgFresh', '1'));
+      }
+      const bApp = getOrCreateFirebaseApp(cfg, 'main-bosna');
+      const auth = firebase.auth(bApp);
+      await new Promise((res) => { const u = auth.onAuthStateChanged(() => { u(); res(); }); });
+      if (auth.currentUser) return true;
+      let pin = bosnaPin;
+      if (!pin) pin = window.prompt('Makara Bosna verileri için yönetici şifresini girin');
+      if (!pin) return false;
+      try {
+        await auth.signInWithEmailAndPassword(cfg.patronEmail || 'patron@makara-bosna.app', String(pin).trim());
+        bosnaPin = null;
+        return true;
+      } catch (e) {
+        console.error('Bosna girişi', e);
+        if (typeof showToast === 'function') showToast('error', 'Makara Bosna', 'Şifre doğrulanamadı.');
+        return false;
+      }
+    }
+
     // Ana Firebase (satışlar, ürünler, kategoriler için)
     let app, db;
     // Masalar için ayrı Firebase
@@ -335,7 +395,8 @@
       const BRANCH_DISPLAY = {
         makara:       'HAVZAN',
         makarasur:    'SURİÇİ',
-        sultansomati: 'SULTAN'
+        sultansomati: 'SULTAN',
+        bosna:        'BOSNA'
       };
       const branchLabel = BRANCH_DISPLAY[activeBranchKey] || (activeBranchKey || 'HAVZAN').toUpperCase();
       if (badgeEl) badgeEl.textContent = branchLabel;
@@ -345,7 +406,8 @@
         const DATA_DB = {
           makara: 'Katalog: Havzan (makara-16344)',
           makarasur: 'Katalog: Suriçi (makarasurici)',
-          sultansomati: 'Katalog: Sultan Somatı (tek Firebase)'
+          sultansomati: 'Katalog: Sultan Somatı (tek Firebase)',
+          bosna: 'Makara Bosna (menü kasadan yönetilir)'
         };
         pmSub.textContent = DATA_DB[activeBranchKey] || 'Yönetim Ekranı';
       }
@@ -378,14 +440,23 @@
       localStorage.setItem('adminActiveBranch', activeBranchKey);
 
       try {
+        if (!branch.mainFirebase) throw new Error(`${branch.key} bağlantı bilgisi yok`);
         app = getOrCreateFirebaseApp(branch.mainFirebase, `main-${branch.key}`);
         db = firebase.firestore(app);
 
-        tablesApp = getOrCreateFirebaseApp(branch.tablesFirebase, `tables-${branch.key}`);
-        tablesDb = firebase.firestore(tablesApp);
+        if (branch.singleApp) {
+          // Tek proje + oturum: masalar aynı bağlantıdan okunur, online sipariş modülü yok
+          tablesApp = app;
+          tablesDb = db;
+          onlineApp = null;
+          onlineDb = null;
+        } else {
+          tablesApp = getOrCreateFirebaseApp(branch.tablesFirebase, `tables-${branch.key}`);
+          tablesDb = firebase.firestore(tablesApp);
 
-        onlineApp = getOrCreateFirebaseApp(branch.onlineFirebase, `online-${branch.key}`);
-        onlineDb = firebase.firestore(onlineApp);
+          onlineApp = getOrCreateFirebaseApp(branch.onlineFirebase, `online-${branch.key}`);
+          onlineDb = firebase.firestore(onlineApp);
+        }
 
         document.getElementById('errorMessage')?.remove();
         updateDashboardHeaderTitle();
@@ -402,7 +473,9 @@
       }
     }
 
-    initFirebaseForBranch(activeBranchKey);
+    const resumeBosnaOnBoot = activeBranchKey === 'bosna';
+    initFirebaseForBranch(activeBranchKey === 'bosna' ? 'makara' : activeBranchKey);
+    if (resumeBosnaOnBoot) localStorage.setItem('adminActiveBranch', 'bosna');
 
     // Kullanıcı ve yetki modeli (şube bazlı)
     let adminUsers = [
@@ -474,10 +547,17 @@
         normalized.allowedBranches = normalized.allowedBranches.filter((b) => b !== 'sultansomati');
       }
       normalized.unlockSultanPatron = unlockSultan;
+      // Makara Bosna yalnızca Mfp yönetici şifresiyle açılan oturumda görünür
+      normalized.unlockBosnaPatron = user.unlockBosnaPatron === true && nameLc !== 'ortak';
+      normalized.allowedBranches = normalized.allowedBranches.filter((b) => b !== 'bosna');
+      if (normalized.unlockBosnaPatron) normalized.allowedBranches.push('bosna');
       return normalized;
     }
 
     function hasBranchAccess(branchKey) {
+      if (branchKey === 'bosna') {
+        return !!(currentAdminUser && currentAdminUser.unlockBosnaPatron === true);
+      }
       if (branchKey === 'sultansomati') {
         return patronCanViewSultanSomati(currentAdminUser);
       }
@@ -495,6 +575,7 @@
     
     // Firebase'den şifreleri yükle
     async function loadAdminPins() {
+      if (isBosnaBranch()) return; // yönetici şifreleri Makara (Havzan) veritabanında
       try {
         const pinDoc = await db.collection('admin').doc('pin').get();
         if (pinDoc.exists && pinDoc.data().users && Array.isArray(pinDoc.data().users) && pinDoc.data().users.length > 0) {
@@ -601,12 +682,18 @@
         const forcedBranches = getForcedBranchesByPin(pin) || getForcedBranchesByUser(matchedUser.username);
         const effectiveBranches = forcedBranches || matchedUser.allowedBranches || ['makara'];
         const unlockSultanPatron = pin === 'Mfp14531789.';
+        const unlockBosnaPatron = pin === 'Mfp14531789.';
+        if (unlockBosnaPatron) bosnaPin = pin;
         isAuthenticated = true;
         currentAdminUser = {
           username: matchedUser.username,
-          allowedBranches: effectiveBranches,
-          unlockSultanPatron
+          allowedBranches: unlockBosnaPatron
+            ? [...effectiveBranches.filter((b) => b !== 'bosna'), 'bosna']
+            : effectiveBranches.filter((b) => b !== 'bosna'),
+          unlockSultanPatron,
+          unlockBosnaPatron
         };
+        if (unlockBosnaPatron) ensureBosnaReady().catch(() => {});
         sessionStorage.setItem('adminAuthenticated', 'true');
         sessionStorage.setItem('adminUser', JSON.stringify(currentAdminUser));
 
@@ -682,12 +769,14 @@
                 }
               }
               showDashboard();
+              if (resumeBosnaOnBoot && hasBranchAccess('bosna')) setTimeout(() => switchAdminBranch('bosna'), 300);
             } else if (sessionStorage.getItem('adminAuthenticated') === 'true') {
               try {
                 const userJson = sessionStorage.getItem('adminUser');
                 if (userJson) currentAdminUser = normalizeStoredUserPolicy(JSON.parse(userJson));
               } catch (_) {}
               showDashboard();
+              if (resumeBosnaOnBoot && hasBranchAccess('bosna')) setTimeout(() => switchAdminBranch('bosna'), 300);
             } else {
               showLogin();
             }
@@ -742,6 +831,14 @@
         // Cache 2 dakikadan yeni ise kullan (read quota tasarrufu için)
         if (cachedSales && cacheTimestamp && (now - parseInt(cacheTimestamp)) < 2 * 60 * 1000) {
           const sales = JSON.parse(cachedSales);
+          // JSON önbelleği tarihleri metne çevirir; sıralama Date bekler
+          sales.forEach((s) => {
+            if (s && s.created_at && !(s.created_at instanceof Date)) {
+              const c = s.created_at;
+              const d = new Date(typeof c === 'object' && c.seconds ? c.seconds * 1000 : c);
+              s.created_at = Number.isNaN(d.getTime()) ? null : d;
+            }
+          });
           allSales = sales;
           renderCurrentView();
           updateStats(sales);
@@ -4906,6 +5003,7 @@
     var gorselEkleCropMouse = { mode: null, startX: 0, startY: 0, startCx: 0, startCy: 0 };
 
     function openGorselEkleModal() {
+      if (isBosnaBranch()) { if (typeof showToast === 'function') showToast('info', 'Makara Bosna', 'Bosna menüsü ve ayarları Bosna kasasından yönetilir.'); return; }
       var modal = document.getElementById('gorselEkleModal');
       if (!modal) return;
       modal.style.display = 'flex';
@@ -6777,6 +6875,7 @@
     }
 
     async function sendBroadcastMessage() {
+      if (isBosnaBranch()) { if (typeof showToast === 'function') showToast('info', 'Makara Bosna', 'Bosna garsonlarına mesaj Bosna kasasından gönderilir.'); return; }
       const messageContent = document.getElementById('messageContentInput').value.trim();
       
       if (!messageContent || messageContent === '') {
@@ -8235,6 +8334,7 @@
     let _pmEditingCatDocId = null; // inline düzenleme için
 
     function openProductManagementModal() {
+      if (isBosnaBranch()) { if (typeof showToast === 'function') showToast('info', 'Makara Bosna', 'Bosna menüsü ve ayarları Bosna kasasından yönetilir.'); return; }
       const page = document.getElementById('productManagementModal');
       if (!page) return;
       page.classList.add('open');
@@ -8654,13 +8754,15 @@
     const BRANCH_ICONS = {
       makara:       '🏪',
       makarasur:    '🏛️',
-      sultansomati: '🌿'
+      sultansomati: '🌿',
+      bosna:        '🌸'
     };
 
     const BRANCH_DESCS = {
       makara:       'Havzan · Ana şube',
       makarasur:    'Sur içi · Tarihi merkez',
-      sultansomati: 'Sultan Somatı restoranı'
+      sultansomati: 'Sultan Somatı restoranı',
+      bosna:        'Bosna Hersek · Ayrı adisyon sistemi'
     };
 
     function openBranchSheet() {
@@ -8719,7 +8821,7 @@
     function updateBottomNavBranchChip() {
       const chip = document.getElementById('bnavBranchChip');
       if (!chip) return;
-      const DISPLAY = { makara: 'HAVZAN', makarasur: 'SURİÇİ', sultansomati: 'SULTAN' };
+      const DISPLAY = { makara: 'HAVZAN', makarasur: 'SURİÇİ', sultansomati: 'SULTAN', bosna: 'BOSNA' };
       chip.textContent = DISPLAY[activeBranchKey] || (activeBranchKey || '').toUpperCase();
     }
 
@@ -8732,6 +8834,8 @@
       } else if (!branches.includes('sultansomati') && BRANCH_CONFIGS.sultansomati) {
         branches.push('sultansomati');
       }
+      branches = branches.filter((b) => b !== 'bosna');
+      if (hasBranchAccess('bosna')) branches.push('bosna');
       return branches;
     }
 
@@ -8808,6 +8912,11 @@
       categoryViewDate = null;
       lastReportSales = null;
 
+      if (nextBranch === 'bosna' && !(await ensureBosnaReady())) {
+        initFirebaseForBranch(activeBranchKey === 'bosna' ? 'makara' : activeBranchKey);
+        renderCurrentView();
+        return;
+      }
       const ok = initFirebaseForBranch(nextBranch);
 
       try {
@@ -8846,6 +8955,7 @@
     }
 
     async function resetAllFirebaseData() {
+      if (isBosnaBranch()) { if (typeof showToast === 'function') showToast('error', 'Yetki Yok', 'Makara Bosna verileri buradan silinemez.'); return; }
       if (!canResetAllData()) {
         if (typeof showToast === 'function') {
           showToast('error', 'Yetki Yok', 'Bu kullanıcı tüm verileri temizleyemez.');
@@ -8892,6 +9002,9 @@
     }
 
     window.logout = function() {
+      try { const ba = firebase.apps.find((a) => a.name === 'main-bosna'); if (ba) firebase.auth(ba).signOut(); } catch (_) {}
+      bosnaPin = null;
+      if (activeBranchKey === 'bosna') initFirebaseForBranch('makara');
       sessionStorage.removeItem('adminAuthenticated');
       sessionStorage.removeItem('adminUser');
       localStorage.removeItem('adminAuthenticated');

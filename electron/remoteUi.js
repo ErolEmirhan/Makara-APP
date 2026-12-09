@@ -3,12 +3,13 @@ const path = require('path');
 const fs = require('fs');
 
 // Kasa arayüzü (src/) Vercel'den açılır: Makara-APP main'e push → Vercel deploy → kasa yenilenir.
-// electron/ altındaki değişiklikler (IPC, yazıcı, Firestore) yine release ister.
+// electron/ altındaki değişiklikler de release istemez: boot.js kabuğu Vercel'den sıcak indirir.
 // İnternet yoksa, Vercel cevap vermezse ya da arayüz bu kasa sürümünden yenisini isterse
 // paketteki dist/index.html açılır.
 const REMOTE_UI_URL = process.env.MAKARA_UI_URL || 'https://makaraapp.vercel.app/';
 const REMOTE_UI_ORIGIN = new URL(REMOTE_UI_URL).origin;
-const LOCAL_UI_FILE = path.join(__dirname, '../dist/index.html');
+// Kabuk Vercel'den sıcak geldiğinde __dirname indirilen klasördür; paketteki dist uygulama kökünde
+const LOCAL_UI_FILE = path.join(global.__MAKARA_APP_ROOT || path.join(__dirname, '..'), 'dist', 'index.html');
 const STORAGE_BRIDGE_FILE = path.join(__dirname, 'storage-bridge.html');
 const PROBE_TIMEOUT_MS = 6000;
 const UPDATE_CHECK_MS = 2 * 60 * 1000;

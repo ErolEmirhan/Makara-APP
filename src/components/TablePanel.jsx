@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useLayoutEffect, useMemo, useCallba
 import TableCloseModal from './TableCloseModal';
 import { requestBulkAdisyon, useBulkAdisyonBusy } from './BulkAdisyonHost';
 import { initializeApp, getApp } from 'firebase/app';
+import { getOnlineFirebaseConfig, onlineAppName } from '../constants/branchFirebase';
 import { getFirestore, collection, query, orderBy, onSnapshot, getDocs, doc, updateDoc, setDoc, where, deleteDoc, serverTimestamp } from 'firebase/firestore';
 import TableOrderModal from './TableOrderModal';
 import TablePartialPaymentModal from './TablePartialPaymentModal';
@@ -342,18 +343,12 @@ const TablePanel = ({ onSelectTable, branchKey, refreshTrigger, autoOpenOrderId,
       return;
     }
     try {
-      const onlineFirebaseConfig = {
-        apiKey: "AIzaSyAucyGoXwmQ5nrQLfk5zL5-73ir7u9vbI8",
-        authDomain: "makaraonline-5464e.firebaseapp.com",
-        projectId: "makaraonline-5464e",
-        storageBucket: "makaraonline-5464e.firebasestorage.app",
-        messagingSenderId: "1041589485836",
-        appId: "1:1041589485836:web:06119973a19da0a14f0929",
-        measurementId: "G-MKPPB635ZZ"
-      };
-
+      // Her şube kendi online projesine bağlanır (Bosna asla Havzan'ın siparişlerini görmez)
+      const onlineFirebaseConfig = getOnlineFirebaseConfig(branchKey);
+      if (!onlineFirebaseConfig) return;
+      const onlineName = onlineAppName('onlineOrders', branchKey);
       let app;
-      try { app = getApp('onlineOrders'); } catch { app = initializeApp(onlineFirebaseConfig, 'onlineOrders'); }
+      try { app = getApp(onlineName); } catch { app = initializeApp(onlineFirebaseConfig, onlineName); }
       const db = getFirestore(app);
       setOnlineFirebaseApp(app);
       setOnlineFirestore(db);

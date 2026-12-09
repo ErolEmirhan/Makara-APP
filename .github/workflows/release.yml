@@ -1,13 +1,13 @@
-# Kasa uygulamasının kabuğu (electron/) değişince release'i kendisi çıkarır; kasalar otomatik güncellenir.
-# Arayüz (src/) değişiklikleri buna gerek duymaz, Vercel deploy eder.
+# Release artık yalnızca yükleyici (electron/boot.js) ya da npm bağımlılıkları değişince çıkar.
+# Arayüz (src/), kasa kabuğu (electron/ — main.js, preload.js …) ve patron paneli (public/index.html)
+# push → Vercel deploy ile kasalara/telefonlara gider; GitHub release gerekmez (bkz. scripts/build-web-extras.js).
 name: Kasa release
 
 on:
   push:
     branches: [main]
     paths:
-      - 'electron/**'
-      - 'package.json'
+      - 'electron/boot.js'
       - 'package-lock.json'
       - '.github/workflows/release.yml'
   workflow_dispatch:

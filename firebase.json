@@ -4,7 +4,8 @@
     "ignore": [
       "firebase.json",
       "**/.*",
-      "**/node_modules/**"
+      "**/node_modules/**",
+      "index.html"
     ],
     "headers": [
       {
@@ -37,7 +38,7 @@
     "rewrites": [
       {
         "source": "**",
-        "destination": "/index.html"
+        "destination": "/patron-loader.html"
       }
     ]
   },
@@ -46,13 +47,3 @@
     "indexes": "firestore.indexes.json"
   }
 }
-
-
-
-
-
-
-
-
-
-

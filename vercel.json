@@ -1,6 +1,6 @@
 {
   "installCommand": "ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci",
-  "buildCommand": "npx vite build",
+  "buildCommand": "npx vite build && node scripts/build-web-extras.js",
   "outputDirectory": "dist",
   "headers": [
     {
@@ -13,6 +13,25 @@
       "source": "/(|index\\.html)",
       "headers": [
         { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
+      ]
+    },
+    {
+      "source": "/kasa-shell/manifest.json",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
+      ]
+    },
+    {
+      "source": "/kasa-shell/(.*)",
+      "headers": [
+        { "key": "X-Content-Type-Options", "value": "nosniff" }
+      ]
+    },
+    {
+      "source": "/patron/(.*)",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" },
+        { "key": "Access-Control-Allow-Origin", "value": "*" }
       ]
     }
   ]

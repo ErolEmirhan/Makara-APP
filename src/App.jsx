@@ -25,6 +25,7 @@ import YanUrunlerManagementModal from './components/YanUrunlerManagementModal';
 import Toast from './components/Toast';
 import BulkAdisyonHost from './components/BulkAdisyonHost';
 import { takeHotResume } from './utils/hotResume';
+import { getOnlineFirebaseConfig, onlineAppName } from './constants/branchFirebase';
 import SettingsModal from './components/SettingsModal';
 
 const BRANCH_ONBOARDING_KEY = 'makara_pos_branch_onboarded';
@@ -143,8 +144,29 @@ function App() {
       key: 'sultansomati',
       label: 'SULTAN SOMATI',
       subtitle: 'Makara ile ortak katalog yok'
+    },
+    {
+      key: 'bosna',
+      label: 'MAKARA BOSNA',
+      subtitle: 'Bosna Hersek şube · ayrı veritabanı'
     }
   ]), []);
+  /** Kasa kabuğunun tanıdığı şubeler (eski kabukta Bosna yoksa seçenek gizlenir) */
+  const [shellBranchKeys, setShellBranchKeys] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    window.electronAPI?.getBranchOptions?.()
+      .then((list) => {
+        if (!alive || !Array.isArray(list)) return;
+        setShellBranchKeys(new Set(list.map((b) => String(b?.key || '').toLowerCase())));
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, []);
+  const visibleBranchOptions = useMemo(
+    () => BRANCH_OPTIONS.filter((b) => !shellBranchKeys || shellBranchKeys.has(b.key)),
+    [BRANCH_OPTIONS, shellBranchKeys]
+  );
   const VALID_BRANCH_KEYS = useMemo(
     () => new Set(BRANCH_OPTIONS.map((b) => b.key)),
     [BRANCH_OPTIONS]
@@ -153,6 +175,7 @@ function App() {
     const key = activeBranch?.key || selectedBranchKey;
     if (key === 'makarasur') return 'Makara Suriçi Satış Sistemi';
     if (key === 'sultansomati') return 'Sultan Somatı Satış Sistemi';
+    if (key === 'bosna') return 'Makara Bosna Satış Sistemi';
     return 'Makara Havzan Satış Sistemi';
   }, [activeBranch, selectedBranchKey]);
   const isSuriciBranch = (activeBranch?.key || selectedBranchKey) === 'makarasur';
@@ -283,29 +306,13 @@ function App() {
     if (localStorage.getItem('receiveOnlineOrdersOnThisDevice') === 'false') return;
     if (!isBranchReady) return;
     const branchKey = activeBranch?.key || 'makara';
-    const onlineFirebaseConfig = branchKey === 'makarasur'
-      ? {
-          apiKey: "AIzaSyDnVpG-Hl7n2a1esMO4rZhq9JfqpKd3VUo",
-          authDomain: "makarasurici.firebaseapp.com",
-          projectId: "makarasurici",
-          storageBucket: "makarasurici.firebasestorage.app",
-          messagingSenderId: "237735301273",
-          appId: "1:237735301273:web:bf62c8f145434df0292808",
-          measurementId: "G-WXWWQT92L6"
-        }
-      : {
-          apiKey: "AIzaSyAucyGoXwmQ5nrQLfk5zL5-73ir7u9vbI8",
-          authDomain: "makaraonline-5464e.firebaseapp.com",
-          projectId: "makaraonline-5464e",
-          storageBucket: "makaraonline-5464e.firebasestorage.app",
-          messagingSenderId: "1041589485836",
-          appId: "1:1041589485836:web:06119973a19da0a14f0929",
-          measurementId: "G-MKPPB635ZZ"
-        };
+    const onlineFirebaseConfig = getOnlineFirebaseConfig(branchKey);
+    if (!onlineFirebaseConfig) return;
+    const onlineName = onlineAppName('onlineOrders', branchKey);
     let unsubscribe;
     try {
       let app;
-      try { app = getApp('onlineOrders'); } catch { app = initializeApp(onlineFirebaseConfig, 'onlineOrders'); }
+      try { app = getApp(onlineName); } catch { app = initializeApp(onlineFirebaseConfig, onlineName); }
       const db = getFirestore(app);
       const ordersRef = collection(db, 'orders');
       const q = query(ordersRef, where('status', '==', 'pending'));
@@ -341,29 +348,13 @@ function App() {
     if (!isBranchReady) return;
     if (activeBranch?.key === 'sultansomati') return;
     const branchKey = activeBranch?.key || 'makara';
-    const onlineFirebaseConfig = branchKey === 'makarasur'
-      ? {
-          apiKey: "AIzaSyDnVpG-Hl7n2a1esMO4rZhq9JfqpKd3VUo",
-          authDomain: "makarasurici.firebaseapp.com",
-          projectId: "makarasurici",
-          storageBucket: "makarasurici.firebasestorage.app",
-          messagingSenderId: "237735301273",
-          appId: "1:237735301273:web:bf62c8f145434df0292808",
-          measurementId: "G-WXWWQT92L6"
-        }
-      : {
-          apiKey: "AIzaSyAucyGoXwmQ5nrQLfk5zL5-73ir7u9vbI8",
-          authDomain: "makaraonline-5464e.firebaseapp.com",
-          projectId: "makaraonline-5464e",
-          storageBucket: "makaraonline-5464e.firebasestorage.app",
-          messagingSenderId: "1041589485836",
-          appId: "1:1041589485836:web:06119973a19da0a14f0929",
-          measurementId: "G-MKPPB635ZZ"
-        };
+    const onlineFirebaseConfig = getOnlineFirebaseConfig(branchKey);
+    if (!onlineFirebaseConfig) return;
+    const onlineName = onlineAppName('onlineOrders', branchKey);
     let activeRef;
     try {
       let app;
-      try { app = getApp('onlineOrders'); } catch { app = initializeApp(onlineFirebaseConfig, 'onlineOrders'); }
+      try { app = getApp(onlineName); } catch { app = initializeApp(onlineFirebaseConfig, onlineName); }
       const db = getFirestore(app);
       activeRef = doc(db, 'active', 'dGRsJ5V5lgHcpRMXwDm2');
     } catch (e) {
@@ -1309,8 +1300,8 @@ function App() {
             </div>
 
             <div className="space-y-6">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                {BRANCH_OPTIONS.map((branch) => {
+              <div className={`grid grid-cols-1 gap-6 ${visibleBranchOptions.length > 3 ? 'md:grid-cols-2 xl:grid-cols-4' : 'md:grid-cols-3'}`}>
+                {visibleBranchOptions.map((branch) => {
                   const isSelected = selectedBranchKey === branch.key;
                   const branchBgImage = branch.key === 'makara'
                     ? './L_height.webp'
@@ -1433,7 +1424,7 @@ function App() {
             onClose={() => setCurrentView('pos')}
             onProductsUpdated={refreshProducts}
             currentBranchKey={activeBranch?.key || selectedBranchKey}
-            branchOptions={BRANCH_OPTIONS}
+            branchOptions={visibleBranchOptions}
             onBranchChange={handleBranchChangeFromSettings}
           />
         </div>

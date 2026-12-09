@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#dc2626">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="MAKARA">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" type="image/png" href="/patron.png">
+  <link rel="apple-touch-icon" href="/patron.png">
+  <title>MAKARA - Admin Dashboard</title>
+  <!-- Firebase SDK burada normal yüklenir; panel HTML'indeki aynı etiketler yazılmadan önce çıkarılır
+       (document.write ile yazılan dış betikleri tarayıcı yavaş bağlantıda engelleyebilir). -->
+  <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
+  <style>
+    html, body { margin: 0; height: 100%; background: #fff; font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; }
+    #boot { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; color: #475569; }
+    #boot i { width: 34px; height: 34px; border: 3px solid #fecaca; border-top-color: #dc2626; border-radius: 50%; animation: s .8s linear infinite; }
+    @keyframes s { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body>
+  <div id="boot"><i></i><span id="bootText">MAKARA yükleniyor…</span></div>
+  <script>
+    /*
+     * Patron paneli yükleyicisi (Firebase Hosting'de tek seferlik yayınlanır).
+     * Panelin kendisi Makara-APP reposundaki public/index.html; Vercel her push'ta
+     * https://makaraapp.vercel.app/patron/ adresine yayınlar. Bu sayfa her açılışta güncelini çeker,
+     * internet yoksa son çektiğini açar. Adres (makara-16344.web.app) ve telefondaki kayıtlar değişmez.
+     */
+    (function () {
+      var SRC = 'https://makaraapp.vercel.app/patron/index.html';
+      var CACHE = 'makara-patron-shell';
+      var KEY = '/__patron_shell.html';
+
+      function show(html) {
+        if (window.firebase) {
+          html = html.replace(/<script[^>]+src="https:\/\/www\.gstatic\.com\/firebasejs\/[^"]+"[^>]*><\/script>/gi, '');
+        }
+        html = html.replace(/<head>/i, '<head><script>window.__PATRON_LOADER=1;<\/script>');
+        document.open();
+        document.write(html);
+        document.close();
+      }
+
+      function fromCache() {
+        if (!('caches' in window)) return Promise.resolve(null);
+        return caches.open(CACHE)
+          .then(function (c) { return c.match(KEY); })
+          .then(function (m) { return m ? m.text() : null; })
+          .catch(function () { return null; });
+      }
+
+      function save(html) {
+        if (!('caches' in window)) return Promise.resolve();
+        return caches.open(CACHE)
+          .then(function (c) { return c.put(KEY, new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } })); })
+          .catch(function () {});
+      }
+
+      var ctrl = 'AbortController' in window ? new AbortController() : null;
+      var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, 12000);
+
+      fetch(SRC + '?t=' + Date.now(), { cache: 'no-store', signal: ctrl ? ctrl.signal : undefined })
+        .then(function (r) {
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          return r.text();
+        })
+        .then(function (html) {
+          clearTimeout(timer);
+          if (html.indexOf('BRANCH_CONFIGS') === -1) throw new Error('beklenmeyen içerik');
+          return save(html).then(function () { show(html); });
+        })
+        .catch(function () {
+          clearTimeout(timer);
+          return fromCache().then(function (html) {
+            if (html) return show(html);
+            document.getElementById('bootText').textContent = 'İnternet bağlantısı bekleniyor…';
+            setTimeout(function () { location.reload(); }, 4000);
+          });
+        });
+    })();
+  </script>
+</body>
+</html>

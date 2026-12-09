@@ -2,7 +2,7 @@
   "name": "makara-pos",
   "version": "553.0.0",
   "description": "MAKARA - Modern POS Uygulaması",
-  "main": "electron/main.js",
+  "main": "electron/boot.js",
   "scripts": {
     "dev": "concurrently \"npm run dev:vite\" \"npm run dev:electron\"",
     "dev:vite": "vite",
@@ -17,7 +17,8 @@
     "build:mobile": "cd mobile-pwa && npm install && npm run build",
     "version:bump": "node scripts/update-version.js",
     "deploy:web": "npm run version:bump && firebase deploy --only hosting",
-    "deploy": "npm run deploy:web"
+    "deploy": "npm run deploy:web",
+    "build:web": "vite build && node scripts/build-web-extras.js"
   },
   "keywords": [
     "electron",

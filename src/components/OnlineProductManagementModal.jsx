@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { initializeApp, getApp } from 'firebase/app';
 import { getFirestore, collection, doc, updateDoc, setDoc, getDocs, getDoc } from 'firebase/firestore';
+import { BRANCH_ONLINE_FIREBASE, getOnlineFirebaseConfig } from '../constants/branchFirebase';
 
 /**
  * Online Ürün Yönetimi — ŞUBE BAZLI Firebase config.
@@ -10,38 +11,7 @@ import { getFirestore, collection, doc, updateDoc, setDoc, getDocs, getDoc } fro
  * seçimi ne olursa olsun veriler tek projeye gider ve şubeler birbirinin
  * online fiyatlarını/tükenenlerini ezer.
  */
-const BRANCH_ONLINE_FIREBASE = {
-  // Makara Havzan → mevcut online projesi
-  makara: {
-    apiKey: 'AIzaSyAucyGoXwmQ5nrQLfk5zL5-73ir7u9vbI8',
-    authDomain: 'makaraonline-5464e.firebaseapp.com',
-    projectId: 'makaraonline-5464e',
-    storageBucket: 'makaraonline-5464e.firebasestorage.app',
-    messagingSenderId: '1041589485836',
-    appId: '1:1041589485836:web:06119973a19da0a14f0929',
-    measurementId: 'G-MKPPB635ZZ',
-  },
-  // Makara Suriçi → kendi projesi (admin dashboard'un okuduğu yer)
-  makarasur: {
-    apiKey: 'AIzaSyDnVpG-Hl7n2a1esMO4rZhq9JfqpKd3VUo',
-    authDomain: 'makarasurici.firebaseapp.com',
-    projectId: 'makarasurici',
-    storageBucket: 'makarasurici.firebasestorage.app',
-    messagingSenderId: '237735301273',
-    appId: '1:237735301273:web:bf62c8f145434df0292808',
-    measurementId: 'G-WXWWQT92L6',
-  },
-  // Sultan Somatı → kendi projesi
-  sultansomati: {
-    apiKey: 'AIzaSyB_sSvCgbWC4HYKufueqfoDmbBS4SHlUnA',
-    authDomain: 'sultansomati-5a3e9.firebaseapp.com',
-    projectId: 'sultansomati-5a3e9',
-    storageBucket: 'sultansomati-5a3e9.firebasestorage.app',
-    messagingSenderId: '166037373406',
-    appId: '1:166037373406:web:ed1c3724085446ae0d1d4f',
-    measurementId: 'G-SV23DHVNDG',
-  },
-};
+// Şube → online projesi: src/constants/branchFirebase.js (Bosna dahil)
 
 /**
  * Firebase app'ini şubeye özel bir name ile (tekrar initializeApp etmeden)
@@ -49,7 +19,8 @@ const BRANCH_ONLINE_FIREBASE = {
  * app'le çakışmaz, önceki app da silinmeden kalır (gerekirse tekrar geçişte).
  */
 function getBranchOnlineFirestore(branchKey) {
-  const cfg = BRANCH_ONLINE_FIREBASE[branchKey] || BRANCH_ONLINE_FIREBASE.makara;
+  const cfg = getOnlineFirebaseConfig(branchKey);
+  if (!cfg) throw new Error(`Şube için online proje tanımlı değil: ${branchKey}`);
   const appName = `onlineProductManagement_${branchKey || 'makara'}`;
   let app;
   try {

@@ -79,6 +79,10 @@ if (!gotTheLock) {
 }
 const { autoUpdater } = require('electron-updater');
 const path = require('path');
+// Uygulama kökü (app.asar). Kabuk Vercel'den sıcak geldiğinde __dirname indirilen klasördür;
+// paketteki dist/public/assets yolları buradan çözülür (bkz. electron/boot.js)
+const APP_ROOT = global.__MAKARA_APP_ROOT || path.join(__dirname, '..');
+const MAKARA_BOOT = global.__MAKARA_BOOT || null;
 const fs = require('fs');
 const { execSync, spawnSync, spawn } = require('child_process');
 const express = require('express');
@@ -163,6 +167,17 @@ const FIREBASE_SULTAN_SOMATI = {
   measurementId: "G-SV23DHVNDG"
 };
 
+// Makara Bosna: Havzan/Suriçi'den tamamen ayrı; katalog, masa, satış, personel, online tek projede
+const FIREBASE_MAKARA_BOSNA = {
+  apiKey: "AIzaSyAB5ukAtqXgAmzbqmQNPT9PQkFgoN5EE1E",
+  authDomain: "makara-202a7.firebaseapp.com",
+  projectId: "makara-202a7",
+  storageBucket: "makara-202a7.firebasestorage.app",
+  messagingSenderId: "441625266986",
+  appId: "1:441625266986:web:57c9439945b88840872c53",
+  measurementId: "G-RVZE74G84W"
+};
+
 /** Makara Havzan: `inside-1` … `inside-100`. Suriçi: eski dışarı numara listesi (IPC/mobil ile uyumlu). */
 const MAKARA_HAVZAN_MAIN_TABLE_COUNT = 100;
 const MAKARA_SURICI_OUTSIDE_TABLE_NUMBERS = [61, 62, 63, 64, 65, 66, 67, 68, 71, 72, 73, 74, 75, 76, 77, 78, 81, 82, 83, 84, 85, 86, 87, 88];
@@ -186,6 +201,12 @@ const BRANCH_CONFIGS = {
     label: 'Sultan Somatı',
     mainFirebase: FIREBASE_SULTAN_SOMATI,
     tablesFirebase: FIREBASE_SULTAN_SOMATI
+  },
+  bosna: {
+    key: 'bosna',
+    label: 'Makara Bosna',
+    mainFirebase: FIREBASE_MAKARA_BOSNA,
+    tablesFirebase: FIREBASE_MAKARA_BOSNA
   }
 };
 
@@ -433,6 +454,11 @@ let apiServer = null;
 let io = null;
 let serverPort = 3000;
 const MOBILE_STAFF_PWA_URL = 'https://personelmakara.vercel.app/';
+/** Bosna garsonları ayrı PWA kullanır (yalnızca Bosna veritabanına bağlanır) */
+const MOBILE_STAFF_PWA_URLS = { bosna: 'https://bosnapersonel.vercel.app/' };
+function getMobileStaffPwaUrl() {
+  return MOBILE_STAFF_PWA_URLS[activeBranchKey] || MOBILE_STAFF_PWA_URL;
+}
 
 function sendCatalogSyncProgress(payload) {
   try {
@@ -1029,7 +1055,7 @@ function flushSaveDatabaseSync() {
  * makara.network menüsü fiyatları buradan okur: Firebase okuma kotası dolsa bile menüdeki
  * fiyat kasadakiyle aynı kalır. Yalnızca ad ve fiyat yazılır; içerik değişmediyse yüklenmez.
  */
-const MENU_PRICES_BRANCHES = new Set(['makara']);
+const MENU_PRICES_BRANCHES = new Set(['makara', 'bosna']);
 let lastPublishedMenuPrices = '';
 async function publishMenuPrices() {
   try {
@@ -1519,11 +1545,11 @@ async function migrateLocalImagesToFirebase() {
       if (!isAbsolutePath) {
         // Relative path ise public klasöründen al
         if (imagePath.startsWith('/')) {
-          const publicDir = path.join(__dirname, '../public');
+          const publicDir = path.join(APP_ROOT, 'public');
           imagePath = path.join(publicDir, imagePath.substring(1));
         } else {
           // Sadece dosya adı ise
-          const publicDir = path.join(__dirname, '../public');
+          const publicDir = path.join(APP_ROOT, 'public');
           imagePath = path.join(publicDir, imagePath);
         }
       }
@@ -2067,6 +2093,12 @@ function createWindow() {
   };
   mainWindow.webContents.on('render-process-gone', (_e, details) => {
     recoverUi(`arayüz kapandı: ${details?.reason || '-'}`);
+  });
+  // Kabuk açıldı ve arayüz yüklendi: yükleyiciye "bu kabuk sağlam" de (bozuk kabuk geri dönüşü için)
+  mainWindow.webContents.once('did-finish-load', () => {
+    setTimeout(() => {
+      try { MAKARA_BOOT?.markHealthy?.(); } catch (_) {}
+    }, 3000);
   });
 
   if ((process.env.NODE_ENV === 'development' || !app.isPackaged) && !process.env.MAKARA_UI_URL) {
@@ -5997,9 +6029,11 @@ async function uploadImageToR2(filePath, productId = null) {
     
     // Benzersiz dosya adı oluştur (ürün ID + timestamp)
     const timestamp = Date.now();
+    // Bosna kendi klasörüne yükler: Havzan'dan kopyalanan ortak görseller hiç silinmez
+    const branchImagePrefix = activeBranchKey === 'bosna' ? 'bosna_' : '';
     const uniqueFileName = productId 
-      ? `images/products/${productId}_${timestamp}${fileExt}`
-      : `images/products/temp_${timestamp}${fileExt}`;
+      ? `images/products/${branchImagePrefix}${productId}_${timestamp}${fileExt}`
+      : `images/products/${branchImagePrefix}temp_${timestamp}${fileExt}`;
     
     // R2'ye yükle
     const command = new PutObjectCommand({
@@ -6248,6 +6282,11 @@ async function deleteImageFromR2(imageURL) {
   if (!imageURL || typeof imageURL !== 'string') {
     return;
   }
+  // Bosna yalnızca kendi yüklediği görseli silebilir (Havzan görselleri ortak)
+  if (activeBranchKey === 'bosna' && !/\/images\/products\/bosna_/.test(imageURL)) {
+    console.log('Bosna: ortak görsel R2\'den silinmedi:', imageURL);
+    return;
+  }
 
   try {
     // URL'den dosya yolunu çıkar
@@ -6346,7 +6385,7 @@ ipcMain.handle('select-image-file', async (event, productId = null) => {
     } catch (storageError) {
       console.error('Firebase Storage yükleme hatası:', storageError);
       // Firebase Storage başarısız olursa, eski yöntemle devam et (geriye dönük uyumluluk)
-      const publicDir = path.join(__dirname, '../public');
+      const publicDir = path.join(APP_ROOT, 'public');
       if (!fs.existsSync(publicDir)) {
         fs.mkdirSync(publicDir, { recursive: true });
       }
@@ -6535,6 +6574,17 @@ autoUpdater.on('update-downloaded', (info) => {
 
 ipcMain.handle('get-downloaded-update', () => downloadedUpdateInfo);
 
+// Release'siz güncelleme: yükleyici (boot.js) Vercel'den yeni kabuğu indirince arayüz bunu
+// normal kasa güncellemesi gibi görür; sepet boş ve kasa boştayken yeniden başlatıp uygular.
+if (MAKARA_BOOT && typeof MAKARA_BOOT.onShellStaged === 'function') {
+  MAKARA_BOOT.onShellStaged((info) => {
+    if (downloadedUpdateInfo && !downloadedUpdateInfo.hot) return; // release kurulumu öncelikli
+    downloadedUpdateInfo = { version: info.version, hot: true };
+    writeLog(`Yeni kasa kabuğu hazır (release'siz): ${info.id}`);
+    sendUpdateEvent('update-downloaded', downloadedUpdateInfo);
+  });
+}
+
 ipcMain.handle('check-for-updates', async () => runUpdateCheck('ipc'));
 
 ipcMain.handle('download-update', async () => {
@@ -6548,6 +6598,11 @@ ipcMain.handle('download-update', async () => {
 
 // Sessiz kurulum (kurulum sihirbazı açılmaz) ve kurulumdan sonra uygulama yeniden açılır
 ipcMain.handle('install-update', () => {
+  if (downloadedUpdateInfo?.hot && MAKARA_BOOT?.relaunchIntoStaged) {
+    writeLog(`Kasa kabuğu uygulanıyor: ${downloadedUpdateInfo.version}`);
+    MAKARA_BOOT.relaunchIntoStaged();
+    return;
+  }
   writeLog(`Güncelleme kuruluyor: ${downloadedUpdateInfo?.version || '-'}`);
   autoUpdater.quitAndInstall(true, true);
 });
@@ -17900,7 +17955,7 @@ function startAPIServer() {
   });
   
   // Assets klasörünü serve et
-  const assetsPath = path.join(__dirname, '../assets');
+  const assetsPath = path.join(APP_ROOT, 'assets');
   appExpress.use('/assets', express.static(assetsPath));
 
   const server = http.createServer(appExpress);
@@ -19164,7 +19219,7 @@ function startAPIServer() {
 
   // Mobil personel icon'u - public klasöründen serve et
   appExpress.get('/mobilpersonel.png', (req, res) => {
-    const iconPath = path.join(__dirname, '..', 'public', 'mobilpersonel.png');
+    const iconPath = path.join(APP_ROOT, 'public', 'mobilpersonel.png');
     if (fs.existsSync(iconPath)) {
       res.setHeader('Content-Type', 'image/png');
       res.sendFile(iconPath);
@@ -19227,7 +19282,7 @@ self.addEventListener('fetch', (event) => {
   });
 
   // Vite PWA mobil personel arayüzü (mobile-pwa/dist)
-  const mobilePwaDist = path.join(__dirname, '..', 'mobile-pwa', 'dist');
+  const mobilePwaDist = path.join(APP_ROOT, 'mobile-pwa', 'dist');
 
   // Sultan Somatı kendine özel yerel mobil personel arayüzünü kullanır.
   // Bu rota Vite PWA static middleware'inden önce olmalı; aksi halde
@@ -19992,7 +20047,7 @@ function isIpAddress(host) {
 
 ipcMain.handle('generate-qr-code', async () => {
   try {
-    let serverURL = MOBILE_STAFF_PWA_URL;
+    let serverURL = getMobileStaffPwaUrl();
     const usesLocalServer = activeBranchKey === 'sultansomati';
 
     if (usesLocalServer) {

@@ -6,3 +6,21 @@ export const MAKARA_SURICI_OUTSIDE_TABLE_NUMBERS = Object.freeze([
   61, 62, 63, 64, 65, 66, 67, 68, 71, 72, 73, 74, 75, 76, 77, 78,
   81, 82, 83, 84, 85, 86, 87, 88,
 ]);
+
+/** Makara Bosna: iç salon Masa 1–30, dış salon Masa 31–40 (+ 10 paket masası) */
+export const MAKARA_BOSNA_INSIDE_TABLE_COUNT = 30;
+export const MAKARA_BOSNA_OUTSIDE_TABLE_NUMBERS = Object.freeze([31, 32, 33, 34, 35, 36, 37, 38, 39, 40]);
+
+/** Şubenin iç salon masa sayısı (Sultan kendi bölüm düzenini kullanır) */
+export function getInsideTableCount(branchKey) {
+  if (branchKey === 'makarasur') return 20;
+  if (branchKey === 'bosna') return MAKARA_BOSNA_INSIDE_TABLE_COUNT;
+  return MAKARA_HAVZAN_MAIN_TABLE_COUNT;
+}
+
+/** Şubenin dış salon masa numaraları (`outside-<numara>`) */
+export function getOutsideTableNumbers(branchKey) {
+  if (branchKey === 'makarasur') return MAKARA_SURICI_OUTSIDE_TABLE_NUMBERS;
+  if (branchKey === 'bosna') return MAKARA_BOSNA_OUTSIDE_TABLE_NUMBERS;
+  return [];
+}

@@ -3,6 +3,8 @@ import { buildSultanTablesFlat } from '../constants/sultanTables';
 import {
   MAKARA_HAVZAN_MAIN_TABLE_COUNT,
   MAKARA_SURICI_OUTSIDE_TABLE_NUMBERS,
+  getInsideTableCount,
+  getOutsideTableNumbers,
 } from '../constants/makaraMasaLayout';
 
 const ReservationsModal = ({ branchKey, onClose }) => {
@@ -47,13 +49,11 @@ const ReservationsModal = ({ branchKey, onClose }) => {
     if (isSultanBranch) {
       return buildSultanTablesFlat().map(t => ({ id: t.id, name: t.name }));
     }
-    const insideLen = isSuriciBranch ? 20 : MAKARA_HAVZAN_MAIN_TABLE_COUNT;
+    const insideLen = getInsideTableCount(branchKey);
     const inside = Array.from({ length: insideLen }, (_, i) => ({
       id: `inside-${i + 1}`, name: `Masa ${i + 1}`
     }));
-    const outside = isSuriciBranch
-      ? MAKARA_SURICI_OUTSIDE_TABLE_NUMBERS.map((n) => ({ id: `outside-${n}`, name: `Masa ${n}` }))
-      : [];
+    const outside = getOutsideTableNumbers(branchKey).map((n) => ({ id: `outside-${n}`, name: `Masa ${n}` }));
     return [...inside, ...outside];
   })();
 

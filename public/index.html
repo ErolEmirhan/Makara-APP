@@ -327,6 +327,15 @@
     function isPatronSultanTablesBranch() {
       return activeBranchKey === 'sultansomati';
     }
+    /** Havzan dışı (Suriçi düzeni kullanan) şubelerde iç / dış salon masaları */
+    function patronInsideTableCount() {
+      return activeBranchKey === 'bosna' ? 30 : 20;
+    }
+    function patronOutsideTableNumbers() {
+      if (activeBranchKey === 'bosna') return [31, 32, 33, 34, 35, 36, 37, 38, 39, 40];
+      return Array.from({ length: 30 }, (_, i) => 61 + i);
+    }
+
     function isPatronHavzanMakaraBranch() {
       return activeBranchKey === 'makara';
     }
@@ -2348,7 +2357,7 @@
             };
           }
         } else {
-          for (let i = 1; i <= 20; i++) {
+          for (let i = 1; i <= patronInsideTableCount(); i++) {
             allStaticTables[`inside-${i}`] = {
               table_id: `inside-${i}`,
               table_name: `Masa ${i}`,
@@ -2359,8 +2368,7 @@
               items: []
             };
           }
-          for (let i = 1; i <= 30; i++) {
-            const tableNumber = 60 + i;
+          for (const tableNumber of patronOutsideTableNumbers()) {
             const tableId = `outside-${tableNumber}`;
             allStaticTables[tableId] = {
               table_id: tableId,
@@ -2447,7 +2455,7 @@
           };
         }
       } else {
-        for (let i = 1; i <= 20; i++) {
+        for (let i = 1; i <= patronInsideTableCount(); i++) {
           const tableId = `inside-${i}`;
           allStaticTables[tableId] = {
             table_id: tableId,
@@ -2459,8 +2467,7 @@
             items: []
           };
         }
-        for (let i = 1; i <= 30; i++) {
-          const tableNumber = 60 + i;
+        for (const tableNumber of patronOutsideTableNumbers()) {
           const tableId = `outside-${tableNumber}`;
           allStaticTables[tableId] = {
             table_id: tableId,
@@ -4554,7 +4561,7 @@
             };
           }
         } else {
-          for (let i = 1; i <= 20; i++) {
+          for (let i = 1; i <= patronInsideTableCount(); i++) {
             allStaticTables[`inside-${i}`] = {
               table_id: `inside-${i}`,
               table_name: `Masa ${i}`,
@@ -4565,8 +4572,7 @@
               items: []
             };
           }
-          for (let i = 1; i <= 30; i++) {
-            const tableNumber = 60 + i;
+          for (const tableNumber of patronOutsideTableNumbers()) {
             const tableId = `outside-${tableNumber}`;
             allStaticTables[tableId] = {
               table_id: tableId,
@@ -4656,7 +4662,7 @@
           };
         }
       } else {
-        for (let i = 1; i <= 20; i++) {
+        for (let i = 1; i <= patronInsideTableCount(); i++) {
           const tableId = `inside-${i}`;
           allStaticTables[tableId] = {
             table_id: tableId,
@@ -4668,8 +4674,7 @@
             items: []
           };
         }
-        for (let i = 1; i <= 30; i++) {
-          const tableNumber = 60 + i;
+        for (const tableNumber of patronOutsideTableNumbers()) {
           const tableId = `outside-${tableNumber}`;
           allStaticTables[tableId] = {
             table_id: tableId,

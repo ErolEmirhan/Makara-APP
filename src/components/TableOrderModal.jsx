@@ -5,6 +5,8 @@ import { getCachedProductImageUrl, registerProductImage, resolveProductImage } f
 import {
   MAKARA_HAVZAN_MAIN_TABLE_COUNT,
   MAKARA_SURICI_OUTSIDE_TABLE_NUMBERS,
+  getInsideTableCount,
+  getOutsideTableNumbers,
 } from '../constants/makaraMasaLayout';
 import { buildSultanTablesFlat } from '../constants/sultanTables';
 
@@ -661,14 +663,14 @@ const TableOrderModal = ({ order, items, itemsLoading = false, customerMode = fa
 
   const isSultanBranch = branchKey === 'sultansomati';
   const isSuriciBranch = branchKey === 'makarasur';
-  const insideCount = isSultanBranch ? 0 : (isSuriciBranch ? 20 : MAKARA_HAVZAN_MAIN_TABLE_COUNT);
+  const insideCount = isSultanBranch ? 0 : getInsideTableCount(branchKey);
   const insideTables = useMemo(() => Array.from({ length: insideCount }, (_, i) => ({ id: `inside-${i + 1}`, name: `Masa ${i + 1}` })), [insideCount]);
   const outsideTables = useMemo(
     () =>
-      isSuriciBranch
-        ? MAKARA_SURICI_OUTSIDE_TABLE_NUMBERS.map((n) => ({ id: `outside-${n}`, name: `Masa ${n}` }))
+      !isSultanBranch
+        ? getOutsideTableNumbers(branchKey).map((n) => ({ id: `outside-${n}`, name: `Masa ${n}` }))
         : [],
-    [isSuriciBranch]
+    [isSultanBranch, branchKey]
   );
   const packageTables = useMemo(() => [
     ...Array.from({ length: 5 }, (_, i) => ({ id: `package-inside-${i + 1}`, name: `Paket ${i + 1}` })),

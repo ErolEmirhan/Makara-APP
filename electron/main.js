@@ -181,6 +181,9 @@ const FIREBASE_MAKARA_BOSNA = {
 /** Makara Havzan: `inside-1` … `inside-100`. Suriçi: eski dışarı numara listesi (IPC/mobil ile uyumlu). */
 const MAKARA_HAVZAN_MAIN_TABLE_COUNT = 100;
 const MAKARA_SURICI_OUTSIDE_TABLE_NUMBERS = [61, 62, 63, 64, 65, 66, 67, 68, 71, 72, 73, 74, 75, 76, 77, 78, 81, 82, 83, 84, 85, 86, 87, 88];
+/** Makara Bosna: iç salon Masa 1–30, dış salon Masa 31–40 (src/constants/makaraMasaLayout.js ile aynı) */
+const MAKARA_BOSNA_INSIDE_TABLE_COUNT = 30;
+const MAKARA_BOSNA_OUTSIDE_TABLE_NUMBERS = [31, 32, 33, 34, 35, 36, 37, 38, 39, 40];
 
 // Çoklu şube yapılandırması
 const BRANCH_CONFIGS = {
@@ -523,6 +526,7 @@ function saveBranchSettings() {
 async function initializeFirebaseForBranch(branchKey) {
   const branch = BRANCH_CONFIGS[branchKey] || BRANCH_CONFIGS.makara;
   activeBranchKey = branch.key;
+  ensureLocalDataScope(branch.key, 'şube değişimi');
   sendCatalogSyncProgress({
     percent: 4,
     phase: 'firebase',
@@ -623,6 +627,11 @@ async function initializeFirebaseForBranch(branchKey) {
     }
     startMobileOrdersFirestoreListener();
     startMobileActionsFirestoreListener();
+    if (branch.key === 'bosna') {
+      setTimeout(() => {
+        reconcileBosnaTablesWithLocal().catch((e) => console.warn('Bosna masa eşitleme:', e.message || e));
+      }, 4000);
+    }
     return true;
   } catch (error) {
     console.error(`❌ Firebase branch başlatılamadı (${branch.key}):`, error);
@@ -674,6 +683,13 @@ async function activateBranch(branchKey) {
     if (Number.isNaN(pid)) continue;
     pendingLocalProductDataUrlById.set(pid, p.image);
   }
+
+  // İnternet yokken açılışta menü boş kalmasın: aynı şubenin son kataloğu yedekte tutulur,
+  // sunucudan hiçbir şey gelmezse geri konur (başka şubenin kataloğu asla geri konmaz)
+  const offlineCatalogBackup =
+    db.catalogBranchKey === branchKey && Array.isArray(db.categories) && db.categories.length > 0
+      ? { categories: db.categories, products: Array.isArray(db.products) ? db.products : [] }
+      : null;
 
   // Eski şube katalogunu göstermemek için bellek temizliği (disk yazımı senkron bitince)
   db.categories = [];
@@ -738,6 +754,16 @@ async function activateBranch(branchKey) {
   if (warmupGen !== branchWarmupGeneration || activeBranchKey !== warmupBranchKey) {
     sendCatalogSyncProgress({ percent: 100, phase: 'done', message: '' });
     return { success: false, error: 'Şube eşzamanlı değişti, tekrar deneyin.' };
+  }
+
+  if ((!Array.isArray(db.categories) || db.categories.length === 0) && offlineCatalogBackup) {
+    db.categories = offlineCatalogBackup.categories;
+    db.products = offlineCatalogBackup.products;
+    writeLog(`Katalog sunucudan alınamadı; ${branchKey} için son yerel katalog kullanılıyor`);
+    saveDatabase();
+  } else if (Array.isArray(db.categories) && db.categories.length > 0) {
+    db.catalogBranchKey = branchKey;
+    saveDatabase();
   }
 
   sendCatalogSyncProgress({
@@ -885,6 +911,39 @@ function initDatabase() {
   } else {
     initDefaultData();
   }
+}
+
+/**
+ * Bosna'nın yerel masa/satış/rezervasyon verisi diğer şubelerden tamamen ayrı tutulur.
+ * Aynı bilgisayar daha önce Havzan/Suriçi olarak çalıştıysa o şubenin açık masaları,
+ * satış geçmişi ve rezervasyonları Bosna'da görünmez (ve Bosna veritabanına hiç yazılmaz).
+ * Havzan / Suriçi / Sultan arasındaki mevcut davranış değişmez (ortak "shared" alan).
+ */
+const BRANCH_SCOPED_DB_KEYS = ['sales', 'saleItems', 'tableOrders', 'tableOrderItems', 'reservations'];
+function localDataScopeFor(branchKey) {
+  return branchKey === 'bosna' ? 'bosna' : 'shared';
+}
+function ensureLocalDataScope(branchKey, reason = '') {
+  const target = localDataScopeFor(branchKey);
+  const current = db.dataScope || 'shared';
+  if (current === target) {
+    if (!db.dataScope) db.dataScope = current;
+    return false;
+  }
+  if (!db.scopedData || typeof db.scopedData !== 'object') db.scopedData = {};
+  const stash = {};
+  for (const key of BRANCH_SCOPED_DB_KEYS) stash[key] = Array.isArray(db[key]) ? db[key] : [];
+  db.scopedData[current] = stash;
+  const next = db.scopedData[target] || {};
+  for (const key of BRANCH_SCOPED_DB_KEYS) db[key] = Array.isArray(next[key]) ? next[key] : [];
+  delete db.scopedData[target];
+  db.dataScope = target;
+  adisyonHistoryCache = null;
+  try { flushSaveDatabaseSync(); } catch (_) { saveDatabase(); }
+  try {
+    writeLog(`Yerel veri alanı: ${current} → ${target} (${reason}); masa ${db.tableOrders.length}, satış ${db.sales.length}`);
+  } catch (_) {}
+  return true;
 }
 
 function initDefaultData() {
@@ -1060,6 +1119,8 @@ let lastPublishedMenuPrices = '';
 async function publishMenuPrices() {
   try {
     if (!MENU_PRICES_BRANCHES.has(activeBranchKey)) return;
+    // Katalog bu şube için henüz yüklenmediyse (şube değişimi sürüyor) başka şubenin fiyatını yayınlama
+    if (branchCatalogWarmSessionKey !== activeBranchKey) return;
     const list = Array.isArray(db?.products) ? db.products : [];
     if (list.length === 0) return;
     const products = {};
@@ -1069,7 +1130,7 @@ async function publishMenuPrices() {
       if (!Number.isFinite(price)) continue;
       products[String(p.id)] = { p: price, n: String(p.name || '') };
     }
-    const body = JSON.stringify(products);
+    const body = `${activeBranchKey}:${JSON.stringify(products)}`;
     if (body === lastPublishedMenuPrices) return;
     const updatedAt = Date.now();
     // 1) Firestore: sitenin okuduğu tek fiyat kaydı (meta/prices) — site tüm fiyatları tek okumayla alır
@@ -1520,6 +1581,12 @@ async function migrateLocalImagesToFirebase() {
 
       // Base64 data URL — yerelde kalır, dosya yoluna çevrilmeye çalışılmaz
       if (typeof product.image === 'string' && product.image.startsWith('data:image')) {
+        skippedCount++;
+        continue;
+      }
+
+      // Uzak adres (http/https) zaten yayında: yerel dosya sanılıp silinmesin (ör. Bosna'daki site görselleri)
+      if (typeof product.image === 'string' && /^https?:\/\//i.test(product.image)) {
         skippedCount++;
         continue;
       }
@@ -7913,6 +7980,7 @@ app.whenReady().then(() => {
   setTimeout(() => warmKasaMusicHelper(), 15000);
   loadBranchSettings();
   initDatabase();
+  ensureLocalDataScope(activeBranchKey, 'açılış');
   // Açılışta bir kez: site menüsündeki fiyatlar kasadakiyle eşitlensin (sonra her değişiklikte)
   setTimeout(() => { publishMenuPrices(); }, 20000);
   setInterval(() => { publishMenuPrices(); }, 10 * 60 * 1000);
@@ -18469,7 +18537,8 @@ function startAPIServer() {
     }
     const tables = [];
     const isSuriciBranch = activeBranchKey === 'makarasur';
-    const insideCount = isSuriciBranch ? 20 : MAKARA_HAVZAN_MAIN_TABLE_COUNT;
+    const isBosnaBranch = activeBranchKey === 'bosna';
+    const insideCount = isSuriciBranch ? 20 : (isBosnaBranch ? MAKARA_BOSNA_INSIDE_TABLE_COUNT : MAKARA_HAVZAN_MAIN_TABLE_COUNT);
     for (let i = 1; i <= insideCount; i++) {
       const tableId = `inside-${i}`;
       const hasPendingOrder = (db.tableOrders || []).some(
@@ -18481,6 +18550,18 @@ function startAPIServer() {
         type: 'inside',
         name: `Masa ${i}`,
         hasOrder: hasPendingOrder
+      });
+    }
+    if (isBosnaBranch) {
+      MAKARA_BOSNA_OUTSIDE_TABLE_NUMBERS.forEach((tableNumber) => {
+        const tableId = `outside-${tableNumber}`;
+        tables.push({
+          id: tableId,
+          number: tableNumber,
+          type: 'outside',
+          name: `Masa ${tableNumber}`,
+          hasOrder: (db.tableOrders || []).some((o) => o.table_id === tableId && o.status === 'pending')
+        });
       });
     }
     if (isSuriciBranch) {
@@ -19746,6 +19827,7 @@ ipcMain.handle('finish-launcher-ui', () => {
 
 /** Renderer launcher: gerçek HTTP ile internet erişimi (CORS’suz ana süreç) */
 ipcMain.handle('check-internet-connectivity', async () => {
+  if (!app.isPackaged && process.env.MAKARA_ASSUME_ONLINE === '1') return true; // yalnızca geliştirme/test
   const urls = [
     'https://clients3.google.com/generate_204',
     'https://connectivitycheck.gstatic.com/generate_204'
@@ -22531,6 +22613,33 @@ async function syncSingleTableToFirebase(tableId, extraFields = {}) {
     console.error(`❌ Hata detayı:`, error.message);
     console.error(`❌ Stack trace:`, error.stack);
   }
+}
+
+/**
+ * Bosna: telefondaki/patrondaki masa durumu kasadaki gerçek durumla aynı olsun.
+ * Firestore'da dolu görünen ama kasada açık siparişi olmayan masalar boşaltılır;
+ * kasada açık olup Firestore'da eksik olanlar yazılır.
+ */
+async function reconcileBosnaTablesWithLocal() {
+  if (activeBranchKey !== 'bosna') return;
+  if (!tablesFirestore || !tablesFirebaseCollection || !firebaseGetDocs) return;
+  const snap = await firebaseGetDocs(tablesFirebaseCollection(tablesFirestore, 'tables'));
+  if (activeBranchKey !== 'bosna') return;
+  const remoteOccupied = new Set();
+  for (const d of snap.docs) {
+    if (d.data()?.is_occupied) remoteOccupied.add(d.id);
+  }
+  const localOpen = new Set(
+    (db.tableOrders || []).filter((o) => o.status === 'pending').map((o) => String(o.table_id))
+  );
+  const toWrite = new Set();
+  for (const tid of remoteOccupied) if (!localOpen.has(tid)) toWrite.add(tid);
+  for (const tid of localOpen) if (!remoteOccupied.has(tid)) toWrite.add(tid);
+  for (const tid of toWrite) {
+    if (activeBranchKey !== 'bosna') return;
+    await syncSingleTableToFirebase(tid);
+  }
+  if (toWrite.size) writeLog(`Bosna masa eşitleme: ${toWrite.size} masa güncellendi`);
 }
 
 // Uygulama başlangıcında tüm dolu masaları Firebase'e senkronize et (admin dashboard doğru veri görsün)

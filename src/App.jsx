@@ -179,7 +179,8 @@ function App() {
     return 'Makara Havzan Satış Sistemi';
   }, [activeBranch, selectedBranchKey]);
   const isSuriciBranch = (activeBranch?.key || selectedBranchKey) === 'makarasur';
-  const isHavzanBranch = Boolean(isBranchReady && activeBranch?.key === 'makara');
+  // Bosna, Havzan ile aynı menü ve kasa deneyimini kullanır (görselli ürünler, baklava kilo satışı)
+  const isHavzanBranch = Boolean(isBranchReady && (activeBranch?.key === 'makara' || activeBranch?.key === 'bosna'));
   const isSultanBranch = useMemo(
     () => Boolean(isBranchReady && activeBranch?.key === 'sultansomati'),
     [isBranchReady, activeBranch]
@@ -249,7 +250,7 @@ function App() {
           hotResumePendingRef.current = null;
           setCurrentView(resume?.view || (key === 'makarasur' || key === 'sultansomati' ? 'tables' : 'pos'));
           if (resume?.userType) setUserType(resume.userType);
-          else if (key === 'makara') setUserType('Admin');
+          else if (key === 'makara' || key === 'bosna') setUserType('Admin');
         }
       } catch (e) {
         console.error('Otomatik şube bağlantısı:', e);
@@ -1196,7 +1197,7 @@ function App() {
       setSelectedBranchKey(normalized);
       setIsBranchReady(true);
       setCurrentView(normalized === 'makarasur' || normalized === 'sultansomati' ? 'tables' : 'pos');
-      if (normalized === 'makara') setUserType('Admin');
+      if (normalized === 'makara' || normalized === 'bosna') setUserType('Admin');
       try {
         localStorage.setItem(BRANCH_ONBOARDING_KEY, '1');
         localStorage.setItem(LAST_BRANCH_SPLASH_KEY, normalized);
@@ -1233,7 +1234,7 @@ function App() {
       setActiveBranch(result.branch || { key: normalized });
       setSelectedBranchKey(normalized);
       setCurrentView(normalized === 'makarasur' || normalized === 'sultansomati' ? 'tables' : 'pos');
-      if (normalized === 'makara') setUserType('Admin');
+      if (normalized === 'makara' || normalized === 'bosna') setUserType('Admin');
       setSelectedTable(null);
       setCart([]);
       setOrderNote('');
@@ -1431,6 +1432,7 @@ function App() {
       ) : currentView === 'tables' ? (
         <div className="p-4 sm:p-6 min-h-[calc(100vh-80px)] overflow-x-hidden overflow-y-auto scrollbar-custom">
           <TablePanel 
+            key={`tables-${activeBranch?.key || selectedBranchKey || 'makara'}`}
             onSelectTable={handleTableSelect}
             branchKey={activeBranch?.key || selectedBranchKey}
             refreshTrigger={tableRefreshTrigger}

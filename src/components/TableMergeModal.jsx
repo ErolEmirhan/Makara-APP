@@ -4,6 +4,8 @@ import { buildSultanTablesFlat } from '../constants/sultanTables';
 import {
   MAKARA_HAVZAN_MAIN_TABLE_COUNT,
   MAKARA_SURICI_OUTSIDE_TABLE_NUMBERS,
+  getInsideTableCount,
+  getOutsideTableNumbers,
 } from '../constants/makaraMasaLayout';
 
 const TableMergeModal = ({ onClose, onMerge, branchKey }) => {
@@ -22,7 +24,7 @@ const TableMergeModal = ({ onClose, onMerge, branchKey }) => {
     setTimeout(() => setToast(prev => ({ ...prev, show: false })), 3000);
   };
 
-  const insideCount = isSultanBranch ? 0 : (isSuriciBranch ? 20 : MAKARA_HAVZAN_MAIN_TABLE_COUNT);
+  const insideCount = isSultanBranch ? 0 : getInsideTableCount(branchKey);
   const insideTables = Array.from({ length: insideCount }, (_, i) => ({
     id: `inside-${i + 1}`,
     number: i + 1,
@@ -30,8 +32,8 @@ const TableMergeModal = ({ onClose, onMerge, branchKey }) => {
     name: `Masa ${i + 1}`
   }));
 
-  const outsideTables = isSuriciBranch
-    ? MAKARA_SURICI_OUTSIDE_TABLE_NUMBERS.map((n) => ({
+  const outsideTables = !isSultanBranch
+    ? getOutsideTableNumbers(branchKey).map((n) => ({
         id: `outside-${n}`,
         number: n,
         type: 'outside',

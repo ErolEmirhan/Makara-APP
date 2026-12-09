@@ -22,6 +22,8 @@ import {
 import {
   MAKARA_HAVZAN_MAIN_TABLE_COUNT,
   MAKARA_SURICI_OUTSIDE_TABLE_NUMBERS,
+  getInsideTableCount,
+  getOutsideTableNumbers,
 } from '../constants/makaraMasaLayout';
 import TableGridCard from './tables/TableGridCard';
 import {
@@ -144,7 +146,7 @@ const TablePanel = ({ onSelectTable, branchKey, refreshTrigger, autoOpenOrderId,
   };
 
 
-  const insideCount = isSuriciBranch ? 20 : (isSultanBranch ? 20 : MAKARA_HAVZAN_MAIN_TABLE_COUNT);
+  const insideCount = isSultanBranch ? 20 : getInsideTableCount(branchKey);
   const insideTables = useMemo(() => Array.from({ length: insideCount }, (_, i) => ({
     id: `inside-${i + 1}`,
     number: i + 1,
@@ -153,14 +155,14 @@ const TablePanel = ({ onSelectTable, branchKey, refreshTrigger, autoOpenOrderId,
   })), [insideCount]);
 
   const outsideTables = useMemo(() => {
-    if (!isSuriciBranch || isSultanBranch) return [];
-    return MAKARA_SURICI_OUTSIDE_TABLE_NUMBERS.map((tableNumber) => ({
+    if (isSultanBranch) return [];
+    return getOutsideTableNumbers(branchKey).map((tableNumber) => ({
       id: `outside-${tableNumber}`,
       number: tableNumber,
       type: 'outside',
       name: `Masa ${tableNumber}`
     }));
-  }, [isSuriciBranch, isSultanBranch]);
+  }, [isSultanBranch, branchKey]);
 
   // Paket masaları (iç + dış hepsi tek blokta)
   const packageTablesInside = useMemo(() => Array.from({ length: 5 }, (_, i) => ({

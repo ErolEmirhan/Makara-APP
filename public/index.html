@@ -564,7 +564,9 @@
       }
       normalized.unlockSultanPatron = unlockSultan;
       // Makara Bosna yalnızca Mfp yönetici şifresiyle açılan oturumda görünür
-      normalized.unlockBosnaPatron = user.unlockBosnaPatron === true && nameLc !== 'ortak';
+      // Eski "Beni Hatırla" oturumlarında bayrak yoktu: Fatih / Mfp (Sultan açık) oturumu da Bosna'yı görür
+      normalized.unlockBosnaPatron = nameLc !== 'ortak' &&
+        (user.unlockBosnaPatron === true || unlockSultan || nameLc === 'fatih');
       normalized.allowedBranches = normalized.allowedBranches.filter((b) => b !== 'bosna');
       if (normalized.unlockBosnaPatron) normalized.allowedBranches.push('bosna');
       return normalized;
@@ -702,7 +704,9 @@
         const forcedBranches = getForcedBranchesByPin(pin) || getForcedBranchesByUser(matchedUser.username);
         const effectiveBranches = forcedBranches || matchedUser.allowedBranches || ['makara'];
         const unlockSultanPatron = pin === 'Mfp14531789.';
-        const unlockBosnaPatron = BOSNA_PATRON_PINS.has(pin);
+        const matchedNameLc = String(matchedUser.username || '').trim().toLowerCase();
+        const unlockBosnaPatron = matchedNameLc !== 'ortak' &&
+          (BOSNA_PATRON_PINS.has(pin) || unlockSultanPatron || matchedNameLc === 'fatih');
         isAuthenticated = true;
         currentAdminUser = {
           username: matchedUser.username,

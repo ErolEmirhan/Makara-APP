@@ -622,6 +622,11 @@ async function initializeFirebaseForBranch(branchKey) {
     }
     if (branch.key === 'makara') {
       startHavzanStaffListener();
+    } else if (branch.key === 'bosna') {
+      // Önce Havzan personeli ayıklanır; Havzan listesi Bosna veritabanına asla basılmaz
+      separateBosnaStaffOnce()
+        .then((done) => { if (done) return syncAllStaffToFirestore(); })
+        .catch((e) => console.warn('Bosna personel ayırma:', e.message || e));
     } else {
       syncAllStaffToFirestore().catch((e) => console.warn('Personel Firestore senkronu:', e.message));
     }
@@ -919,7 +924,7 @@ function initDatabase() {
  * satış geçmişi ve rezervasyonları Bosna'da görünmez (ve Bosna veritabanına hiç yazılmaz).
  * Havzan / Suriçi / Sultan arasındaki mevcut davranış değişmez (ortak "shared" alan).
  */
-const BRANCH_SCOPED_DB_KEYS = ['sales', 'saleItems', 'tableOrders', 'tableOrderItems', 'reservations'];
+const BRANCH_SCOPED_DB_KEYS = ['sales', 'saleItems', 'tableOrders', 'tableOrderItems', 'reservations', 'staff'];
 function localDataScopeFor(branchKey) {
   return branchKey === 'bosna' ? 'bosna' : 'shared';
 }
@@ -935,7 +940,12 @@ function ensureLocalDataScope(branchKey, reason = '') {
   for (const key of BRANCH_SCOPED_DB_KEYS) stash[key] = Array.isArray(db[key]) ? db[key] : [];
   db.scopedData[current] = stash;
   const next = db.scopedData[target] || {};
-  for (const key of BRANCH_SCOPED_DB_KEYS) db[key] = Array.isArray(next[key]) ? next[key] : [];
+  for (const key of BRANCH_SCOPED_DB_KEYS) {
+    // Personel eski kayıtlarda saklanmadı: karşılığı yoksa liste olduğu gibi kalır
+    // (Bosna'ya geçerken Havzan personeli separateBosnaStaffOnce ile ayıklanır).
+    if (key === 'staff' && !Array.isArray(next[key])) continue;
+    db[key] = Array.isArray(next[key]) ? next[key] : [];
+  }
   delete db.scopedData[target];
   db.dataScope = target;
   adisyonHistoryCache = null;
@@ -20206,6 +20216,13 @@ async function fetchStaffProfileImageFromFirestore(staffId) {
 
 // ── Personel Firestore senkronu (PWA uzaktan giriş) ─────────────────────────
 async function syncStaffMemberToFirestore(staff, options = {}) {
+  // Bosna'da personel henüz Havzan'dan ayrılmadıysa Bosna veritabanına yazılmaz
+  if (activeBranchKey === 'bosna' && !(db.settings && db.settings.bosnaStaffSeparated)) {
+    let separated = false;
+    try { separated = await separateBosnaStaffOnce(); } catch (_) {}
+    if (!separated) return false;
+    if (!(db.staff || []).some((st) => String(st.id) === String(staff.id))) return false; // Havzan personeliydi
+  }
   if (!firestore || !firebaseDoc || !firebaseSetDoc || !staff) {
     const err = new Error('Firestore personel kaydı hazır değil');
     if (options.throwOnError) throw err;
@@ -20618,6 +20635,76 @@ async function updateHavzanStaffRoles(staffId, roles) {
 function havzanStaffErrorResult(error, fallback) {
   console.error('Havzan personel Firestore hatası:', error);
   return { success: false, error: `${fallback}: ${error?.message || 'Firestore\'a ulaşılamadı'}` };
+}
+
+/**
+ * Bosna kasası eskiden ortak yerel personel listesini (Havzan personeli) kullanıyor ve Bosna
+ * veritabanına basıyordu. Bir kez: Havzan'ın Firestore personel listesiyle eşleşenler Bosna
+ * listesinden çıkarılır (Havzan için ortak alanda saklanır) ve Bosna veritabanından silinir.
+ * Havzan'a ulaşılamazsa veya geriye hiç Bosna personeli kalmayacaksa hiçbir şey değişmez.
+ * true: ayırma yapıldı / zaten yapılmıştı (Bosna listesi güvenle senkronlanabilir).
+ */
+async function separateBosnaStaffOnce() {
+  if (activeBranchKey !== 'bosna') return false;
+  if (!db.settings) db.settings = {};
+  if (db.settings.bosnaStaffSeparated) return true;
+  const mixed = Array.isArray(db.staff) ? db.staff.slice() : [];
+
+  const { getApps, initializeApp } = firebaseAppModule;
+  const roName = 'havzan-staff-readonly';
+  const havApp = getApps().find((a) => a.name === roName) || initializeApp(FIREBASE_MAKARA_MAIN, roName);
+  const havDb = firebaseFirestoreModule.getFirestore(havApp);
+  const snap = await firebaseFirestoreModule.getDocs(firebaseFirestoreModule.collection(havDb, 'staff'));
+  const norm = (v) => String(v == null ? '' : v).trim().toLocaleLowerCase('tr-TR');
+  const havIds = new Set();
+  const havPw = new Set();
+  snap.forEach((d) => {
+    const data = d.data() || {};
+    if (data.branchKey && data.branchKey !== 'makara') return;
+    havIds.add(`${String(d.id)}|${norm(data.password)}`);
+    if (data.password) havPw.add(`${norm(data.password)}|${norm(data.name)}`);
+  });
+  if (snap.empty) {
+    writeLog('Bosna personel ayırma: Havzan personel listesi boş geldi, değişiklik yapılmadı');
+    return false;
+  }
+  const isHavzan = (st) =>
+    havIds.has(`${String(st.id)}|${norm(st.password)}`) ||
+    (st.password && havPw.has(`${norm(st.password)}|${norm(st.name)}`));
+  const havzanLocal = mixed.filter(isHavzan);
+  const bosnaStaff = mixed.filter((st) => !isHavzan(st));
+  if (havzanLocal.length && !bosnaStaff.length) {
+    writeLog(`Bosna personel ayırma ertelendi: listedeki ${havzanLocal.length} kişinin hepsi Havzan personeli; önce Bosna personeli eklenmeli`);
+    return false;
+  }
+
+  // Havzan'a geri dönülürse eski liste aynen dursun
+  if (!db.scopedData || typeof db.scopedData !== 'object') db.scopedData = {};
+  if (!db.scopedData.shared || typeof db.scopedData.shared !== 'object') db.scopedData.shared = {};
+  if (!Array.isArray(db.scopedData.shared.staff)) db.scopedData.shared.staff = mixed;
+  db.staff = bosnaStaff;
+  db.settings.bosnaStaffSeparated = new Date().toISOString();
+  try { flushSaveDatabaseSync(); } catch (_) { saveDatabase(); }
+
+  let removed = 0;
+  if (firestore && firebaseDoc && firebaseGetDoc && firebaseDeleteDoc) {
+    for (const st of havzanLocal) {
+      try {
+        const ref = firebaseDoc(firestore, 'staff', String(st.id));
+        const docSnap = await firebaseGetDoc(ref);
+        if (!docSnap.exists()) continue;
+        const data = docSnap.data() || {};
+        if (norm(data.password) !== norm(st.password) && norm(data.name) !== norm(st.name)) continue;
+        await firebaseDeleteDoc(ref);
+        try { await firebaseDeleteDoc(firebaseDoc(firestore, 'staff_presence', String(st.id))); } catch (_) {}
+        removed += 1;
+      } catch (e) {
+        console.warn('Bosna personel silme:', e.message || e);
+      }
+    }
+  }
+  writeLog(`Bosna personel ayrıldı: ${bosnaStaff.length} Bosna personeli kaldı, ${havzanLocal.length} Havzan personeli çıkarıldı (${removed} kayıt Bosna veritabanından silindi)`);
+  return true;
 }
 
 async function syncAllStaffToFirestore(options = {}) {

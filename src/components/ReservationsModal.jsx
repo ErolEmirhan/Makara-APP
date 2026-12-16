@@ -5,6 +5,7 @@ import {
   MAKARA_SURICI_OUTSIDE_TABLE_NUMBERS,
   getInsideTableCount,
   getOutsideTableNumbers,
+  getOutsideTableName,
 } from '../constants/makaraMasaLayout';
 
 const ReservationsModal = ({ branchKey, onClose }) => {
@@ -53,7 +54,7 @@ const ReservationsModal = ({ branchKey, onClose }) => {
     const inside = Array.from({ length: insideLen }, (_, i) => ({
       id: `inside-${i + 1}`, name: `Masa ${i + 1}`
     }));
-    const outside = getOutsideTableNumbers(branchKey).map((n) => ({ id: `outside-${n}`, name: `Masa ${n}` }));
+    const outside = getOutsideTableNumbers(branchKey).map((n) => ({ id: `outside-${n}`, name: getOutsideTableName(branchKey, n) }));
     return [...inside, ...outside];
   })();
 

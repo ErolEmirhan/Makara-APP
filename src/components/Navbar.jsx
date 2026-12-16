@@ -8,7 +8,7 @@ import ThemeToggle from './ThemeToggle';
 import StaffAvatar from './StaffAvatar';
 
 const tablesNavLabel = (isSuriciBranch, isSultanBranch) =>
-  isSuriciBranch ? 'Müşteriler' : isSultanBranch ? 'Salon' : 'Masalar';
+  isSultanBranch ? 'Salon' : 'Masalar';
 
 const Navbar = ({ currentView, setCurrentView, totalItems, userType, setUserType, onRoleSplash, onProductsUpdated, onExit, onLogout, onOpenSettings, systemTitle = 'Makara Satış Sistemi', isSuriciBranch = false, isSultanBranch = false, themeMode = 'light', setThemeMode }) => {
   const [showUserMenu, setShowUserMenu] = useState(false);

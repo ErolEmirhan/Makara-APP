@@ -181,6 +181,16 @@ const FIREBASE_MAKARA_BOSNA = {
 /** Makara Havzan: `inside-1` … `inside-100`. Suriçi: eski dışarı numara listesi (IPC/mobil ile uyumlu). */
 const MAKARA_HAVZAN_MAIN_TABLE_COUNT = 100;
 const MAKARA_SURICI_OUTSIDE_TABLE_NUMBERS = [61, 62, 63, 64, 65, 66, 67, 68, 71, 72, 73, 74, 75, 76, 77, 78, 81, 82, 83, 84, 85, 86, 87, 88];
+const MAKARA_SURICI_ACTIVE_OUTSIDE_COUNT = 11;
+function suriciOutsideDisplayNumber(idNumber) {
+  const idx = MAKARA_SURICI_OUTSIDE_TABLE_NUMBERS.indexOf(Number(idNumber));
+  return idx >= 0 ? idx + 1 : Number(idNumber);
+}
+function suriciOutsideTableName(idNumber) {
+  const num = suriciOutsideDisplayNumber(idNumber);
+  return num <= MAKARA_SURICI_ACTIVE_OUTSIDE_COUNT ? `Dış Masa ${num}` : `Eski Dış Masa ${num}`;
+}
+
 /** Makara Bosna: iç salon Masa 1–30, dış salon Masa 31–40 (src/constants/makaraMasaLayout.js ile aynı) */
 const MAKARA_BOSNA_INSIDE_TABLE_COUNT = 30;
 const MAKARA_BOSNA_OUTSIDE_TABLE_NUMBERS = [31, 32, 33, 34, 35, 36, 37, 38, 39, 40];
@@ -458,7 +468,7 @@ let io = null;
 let serverPort = 3000;
 const MOBILE_STAFF_PWA_URL = 'https://personelmakara.vercel.app/';
 /** Bosna garsonları ayrı PWA kullanır (yalnızca Bosna veritabanına bağlanır) */
-const MOBILE_STAFF_PWA_URLS = { bosna: 'https://bosnapersonel.vercel.app/' };
+const MOBILE_STAFF_PWA_URLS = { bosna: 'https://bosnapersonel.vercel.app/', makarasur: 'https://makarasuricimobilpersonel.vercel.app/' };
 function getMobileStaffPwaUrl() {
   return MOBILE_STAFF_PWA_URLS[activeBranchKey] || MOBILE_STAFF_PWA_URL;
 }
@@ -657,6 +667,10 @@ async function initializeFirebaseForBranch(branchKey) {
 async function activateBranch(branchKey) {
   if (!BRANCH_CONFIGS[branchKey]) {
     return { success: false, error: 'Geçersiz şube anahtarı' };
+  }
+
+  if (activeBranchKey !== branchKey && (activeBranchKey === 'makarasur' || branchKey === 'makarasur') && mobileOrdersProcessing.size) {
+    return { success: false, error: 'Mobil sipariş işleniyor; şube değiştirmeden önce bekleyin.' };
   }
 
   if (
@@ -3114,7 +3128,9 @@ ipcMain.handle('delete-all-sales', async (event) => {
 
 // Table Order IPC Handlers
 ipcMain.handle('create-table-order', async (event, orderData) => {
-  const { items, totalAmount, tableId, tableName, tableType, orderNote } = orderData;
+  const { items, totalAmount, tableName, tableType, orderNote } = orderData;
+  let { tableId } = orderData;
+  if (activeBranchKey === 'makarasur') tableId = findPendingOrderForTable(tableId)?.table_id || tableId;
   
   const now = new Date();
   const orderDate = now.toLocaleDateString('tr-TR');
@@ -3960,11 +3976,13 @@ function getTableNameFromId(tableId) {
   if (tableId.startsWith('inside-')) return `Masa ${tableId.replace('inside-', '')}`;
   if (tableId.startsWith('outside-')) {
     const num = parseInt(tableId.replace('outside-', ''), 10);
+    if (activeBranchKey === 'makarasur') return suriciOutsideTableName(num);
     return `Masa ${MAKARA_SURICI_OUTSIDE_TABLE_NUMBERS.includes(num) ? num : (MAKARA_SURICI_OUTSIDE_TABLE_NUMBERS[num - 1] || num)}`;
   }
   if (tableId.startsWith('package-')) {
     const parts = tableId.split('-');
-    return `Paket ${parts[parts.length - 1]}`;
+    const n = parts[parts.length - 1];
+    return `Paket ${activeBranchKey === 'makarasur' && parts[1] === 'outside' ? Number(n) + 5 : n}`;
   }
   return tableId;
 }
@@ -7256,8 +7274,7 @@ function generateProductionReceiptText(items, receiptData) {
 
 // Kasa fişi metin (termal RAW)
 function generateReceiptText(receiptData) {
-  const isSuriciBranch = activeBranchKey === 'makarasur';
-  const entityLabel = isSuriciBranch ? 'Musteri' : 'Masa';
+  const entityLabel = 'Masa';
   const lines = [
     '--------------------------------',
     formatThermalBrandLine(getReceiptBrandTitle()),
@@ -7666,9 +7683,7 @@ function generateReceiptHTML(receiptData) {
   if (receiptData?.cashierOnly === true) {
     return generateMinimalAdisyonReceiptHTML(receiptData);
   }
-  const isSuriciBranch = activeBranchKey === 'makarasur';
-  const entityLabel = isSuriciBranch ? 'Müşteri' : 'Masa';
-  const receiptCustomerName = (receiptData.tableName || '').replace('Online Sipariş Müşteri: ', '').trim();
+  const entityLabel = 'Masa';
   const normalizedPaymentMethod = String(receiptData.paymentMethod || '').trim().toLocaleLowerCase('tr-TR');
   const showPaymentInfo = normalizedPaymentMethod !== 'adisyon';
   const itemsHTML = receiptData.items.map(item => {
@@ -7851,9 +7866,6 @@ function generateReceiptHTML(receiptData) {
     <body>
       <div class="header">
         <h3>${getReceiptBrandTitle()}</h3>
-        ${isSuriciBranch && receiptCustomerName ? `
-        <h3 style="margin-top: 0; margin-bottom: 4px; line-height: 1.1; text-transform: uppercase; letter-spacing: 0.3px;">${receiptCustomerName}</h3>
-        ` : ''}
         <p style="font-size: 10px; margin: 0; font-weight: 900; font-style: italic; font-family: 'Montserrat', sans-serif;">${receiptData.tableName ? (receiptData.tableType === 'online' ? 'Online Sipariş' : `${entityLabel} Siparişi`) : 'Satış Fişi'}</p>
       </div>
       
@@ -7869,12 +7881,10 @@ function generateReceiptHTML(receiptData) {
           ` : ''}
         </div>
         ` : `
-        ${isSuriciBranch ? '' : `
         <div>
           <span>${entityLabel}:</span>
           <span style="font-weight: 900; font-style: italic; font-family: 'Montserrat', sans-serif;">${receiptData.tableName}</span>
         </div>
-        `}
         `) : ''}
         ${receiptData.tableType === 'online' && receiptData.customer_address ? `
         <div style="margin-bottom: 10px; padding-bottom: 10px; border-bottom: 1px solid #000;">
@@ -9222,8 +9232,7 @@ async function printAdisyonByCategory(items, adisyonData) {
 
 // Adisyon metin (termal RAW) - HTML yerine hızlı yazdırma
 function generateAdisyonText(items, adisyonData) {
-  const isSuriciBranch = activeBranchKey === 'makarasur';
-  const entityLabel = isSuriciBranch ? 'Müşteri' : 'Masa';
+  const entityLabel = 'Masa';
   const staffName = adisyonData.staff_name || (items.length > 0 && items[0].staff_name ? items[0].staff_name : null);
   const lines = [
     '--------------------------------',
@@ -18581,11 +18590,12 @@ function startAPIServer() {
         const hasPendingOrder = (db.tableOrders || []).some(
           o => (o.table_id === tableId || o.table_id === oldTableId) && o.status === 'pending'
         );
+        if (idx >= MAKARA_SURICI_ACTIVE_OUTSIDE_COUNT && !hasPendingOrder) return;
         tables.push({
           id: tableId,
-          number: tableNumber,
+          number: idx + 1,
           type: 'outside',
-          name: `Masa ${tableNumber}`,
+          name: suriciOutsideTableName(tableNumber),
           hasOrder: hasPendingOrder
         });
       });
@@ -18612,9 +18622,9 @@ function startAPIServer() {
       );
       tables.push({
         id: tableId,
-        number: i,
+        number: isSuriciBranch ? i + 5 : i,
         type: 'outside',
-        name: `Paket ${i}`,
+        name: `Paket ${isSuriciBranch ? i + 5 : i}`,
         hasOrder: hasPendingOrder
       });
     }
@@ -20216,6 +20226,17 @@ async function fetchStaffProfileImageFromFirestore(staffId) {
 
 // ── Personel Firestore senkronu (PWA uzaktan giriş) ─────────────────────────
 async function syncStaffMemberToFirestore(staff, options = {}) {
+  const sourceBranch = options.expectedBranchKey || activeBranchKey;
+  const sourceDb = options.expectedFirestore || firestore;
+  const suriciInvolved = () => sourceBranch === 'makarasur' || activeBranchKey === 'makarasur' ||
+    firebaseApp?.options?.projectId === 'makarasurici';
+  const correctSuriciTarget = () => !suriciInvolved() || (
+    sourceBranch === activeBranchKey && sourceDb === firestore &&
+    (activeBranchKey === 'makarasur'
+      ? firebaseApp?.options?.projectId === 'makarasurici'
+      : firebaseApp?.options?.projectId !== 'makarasurici')
+  );
+  if (!correctSuriciTarget()) return false;
   // Bosna'da personel henüz Havzan'dan ayrılmadıysa Bosna veritabanına yazılmaz
   if (activeBranchKey === 'bosna' && !(db.settings && db.settings.bosnaStaffSeparated)) {
     let separated = false;
@@ -20228,6 +20249,7 @@ async function syncStaffMemberToFirestore(staff, options = {}) {
     if (options.throwOnError) throw err;
     return false;
   }
+  if (!correctSuriciTarget()) return false;
   try {
     const ref = firebaseDoc(firestore, 'staff', String(staff.id));
     await firebaseSetDoc(ref, {
@@ -20715,8 +20737,12 @@ async function syncAllStaffToFirestore(options = {}) {
     return { synced: 0 };
   }
   let synced = 0;
+  const expectedBranchKey = activeBranchKey;
+  const expectedFirestore = firestore;
   for (const s of db.staff) {
-    const ok = await syncStaffMemberToFirestore(s, options);
+    if ((expectedBranchKey === 'makarasur' || activeBranchKey === 'makarasur') &&
+        (activeBranchKey !== expectedBranchKey || firestore !== expectedFirestore)) break;
+    const ok = await syncStaffMemberToFirestore(s, { ...options, expectedBranchKey, expectedFirestore });
     if (ok) synced += 1;
   }
   console.log(`✅ ${synced} personel Firestore'a senkronize edildi`);
@@ -20837,7 +20863,9 @@ function buildPwaOrderPrintPlan(payload) {
 /** prepared: { plan, printedOk? } — printedOk varsa fiş kilitle birlikte zaten basıldı, tekrar basılmaz */
 async function processMobileOrderPayload(payload, prepared = null) {
   const plan = prepared?.plan || buildPwaOrderPrintPlan(payload);
-  const { items, tableId, tableName, tableType, orderNote, staffId } = payload;
+  const { items, tableName, tableType, orderNote, staffId } = payload;
+  let { tableId } = payload;
+  if (activeBranchKey === 'makarasur') tableId = findPendingOrderForTable(tableId)?.table_id || tableId;
   const { resolvedStaffName, adisyonDate, adisyonTime, enrichedForPrint, adisyonDataForPrint } = plan;
 
   const totalAmount = payload.totalAmount != null
@@ -21014,6 +21042,14 @@ async function handleFirestoreMobileOrder(docSnap) {
   if (mobileOrdersProcessing.has(docId)) return;
   const data = docSnap.data();
   if (!data || data.status !== 'pending') return;
+  if (activeBranchKey === 'makarasur' || data.branchKey === 'makarasur') {
+    if (activeBranchKey !== 'makarasur' || data.branchKey !== 'makarasur' ||
+        tablesFirebaseApp?.options?.projectId !== 'makarasurici' ||
+        docSnap.ref?.firestore !== tablesFirestore) {
+      console.warn('Suriçi mobil kuyruk güvenlik kontrolü: kayıt işlenmedi.');
+      return;
+    }
+  }
 
   if (isPwaDocDoneLocally(docId)) {
     // Daha önce işlendi ama durum Firestore'a yazılamamıştı (kota): yalnızca durumu düzelt
@@ -22578,6 +22614,9 @@ function startMakaraTablesFirestorePullListener() {
 
 // Tek bir masayı yeni Firebase'e kaydet (makaramasalar) - sadece sipariş değişikliklerinde çağrılır
 async function syncSingleTableToFirebase(tableId, extraFields = {}) {
+  // Şube geçişinde önceki Firestore'la yeni yerel masaların eşitlenmesini engelle.
+  const suriciFirebase = tablesFirebaseApp?.options?.projectId === 'makarasurici';
+  if (activeBranchKey === 'makarasur' ? !suriciFirebase : suriciFirebase) return;
   if (!tablesFirestore || !tablesFirebaseCollection || !tablesFirebaseDoc || !tablesFirebaseSetDoc) {
     console.warn('⚠️ Masalar Firebase başlatılamadı, masa kaydedilemedi');
     return;
@@ -22620,7 +22659,12 @@ async function syncSingleTableToFirebase(tableId, extraFields = {}) {
     } else if (tableId.startsWith('outside-')) {
       const num = parseInt(tableId.replace('outside-', ''), 10) || 0;
       tableNumber = MAKARA_SURICI_OUTSIDE_TABLE_NUMBERS.includes(num) ? num : (MAKARA_SURICI_OUTSIDE_TABLE_NUMBERS[num - 1] || num);
-      tableName = `Masa ${tableNumber}`;
+      if (activeBranchKey === 'makarasur') {
+        tableNumber = suriciOutsideDisplayNumber(num);
+        tableName = suriciOutsideTableName(num);
+      } else {
+        tableName = `Masa ${tableNumber}`;
+      }
       tableType = 'outside';
     } else if (tableId.startsWith('package-inside-')) {
       tableNumber = parseInt(tableId.replace('package-inside-', '')) || 0;
@@ -22628,6 +22672,7 @@ async function syncSingleTableToFirebase(tableId, extraFields = {}) {
       tableType = 'inside';
     } else if (tableId.startsWith('package-outside-')) {
       tableNumber = parseInt(tableId.replace('package-outside-', '')) || 0;
+      if (activeBranchKey === 'makarasur') tableNumber += 5;
       tableName = `Paket ${tableNumber}`;
       tableType = 'outside';
     } else {

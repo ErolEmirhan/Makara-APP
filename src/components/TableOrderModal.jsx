@@ -7,6 +7,7 @@ import {
   MAKARA_SURICI_OUTSIDE_TABLE_NUMBERS,
   getInsideTableCount,
   getOutsideTableNumbers,
+  getOutsideTableName,
 } from '../constants/makaraMasaLayout';
 import { buildSultanTablesFlat } from '../constants/sultanTables';
 
@@ -668,7 +669,7 @@ const TableOrderModal = ({ order, items, itemsLoading = false, customerMode = fa
   const outsideTables = useMemo(
     () =>
       !isSultanBranch
-        ? getOutsideTableNumbers(branchKey).map((n) => ({ id: `outside-${n}`, name: `Masa ${n}` }))
+        ? getOutsideTableNumbers(branchKey).map((n) => ({ id: `outside-${n}`, name: getOutsideTableName(branchKey, n) }))
         : [],
     [isSultanBranch, branchKey]
   );

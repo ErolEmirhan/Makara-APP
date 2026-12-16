@@ -6,6 +6,8 @@ import {
   MAKARA_SURICI_OUTSIDE_TABLE_NUMBERS,
   getInsideTableCount,
   getOutsideTableNumbers,
+  getOutsideDisplayNumber,
+  getOutsideTableName,
 } from '../constants/makaraMasaLayout';
 
 const TableMergeModal = ({ onClose, onMerge, branchKey }) => {
@@ -35,9 +37,9 @@ const TableMergeModal = ({ onClose, onMerge, branchKey }) => {
   const outsideTables = !isSultanBranch
     ? getOutsideTableNumbers(branchKey).map((n) => ({
         id: `outside-${n}`,
-        number: n,
+        number: getOutsideDisplayNumber(branchKey, n),
         type: 'outside',
-        name: `Masa ${n}`
+        name: getOutsideTableName(branchKey, n)
       }))
     : [];
 

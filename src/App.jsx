@@ -102,9 +102,6 @@ function App() {
   const [isCompletingSplitPayment, setIsCompletingSplitPayment] = useState(false);
   const [isSubmittingTableOrder, setIsSubmittingTableOrder] = useState(false);
   const [isSavingExpense, setIsSavingExpense] = useState(false);
-  const [showSuriciNameModal, setShowSuriciNameModal] = useState(false);
-  const [suriciGuestName, setSuriciGuestName] = useState('');
-  const suriciNameResolverRef = useRef(null);
   const catalogSyncHideTimerRef = useRef(null);
   const searchInputRef = useRef(null);
   const preparedReceiptsRef = useRef({}); // Sepetteyken hazırlanan fişler (metin)
@@ -744,37 +741,11 @@ function App() {
       return sum + (item.price * item.quantity);
     }, 0);
     
-    let effectiveTableName = selectedTable.name;
-    const hasExistingOrderForSelected = Boolean(window.electronAPI?.getTableOrders);
-    if (isSuriciBranch && hasExistingOrderForSelected) {
-      try {
-        const tableOrders = await window.electronAPI.getTableOrders();
-        const existing = (tableOrders || []).find(
-          (o) => o.table_id === selectedTable.id && o.status === 'pending'
-        );
-        if (!existing) {
-          const enteredName = await new Promise((resolve) => {
-            suriciNameResolverRef.current = resolve;
-            setSuriciGuestName('');
-            setShowSuriciNameModal(true);
-          });
-          const normalizedName = String(enteredName || '').trim();
-          if (!normalizedName) {
-            showToast('İsim soyisim girilmeden masaya kayıt yapılamaz.', 'warning');
-            return;
-          }
-          effectiveTableName = normalizedName;
-        } else if (existing.table_name) {
-          effectiveTableName = existing.table_name;
-        }
-      } catch (_) {}
-    }
-
     const orderData = {
       items: cart,
       totalAmount,
       tableId: selectedTable.id,
-      tableName: effectiveTableName,
+      tableName: selectedTable.name,
       tableType: selectedTable.type,
       orderNote: orderNote || null
     };
@@ -789,42 +760,6 @@ function App() {
         } else {
           console.log('✨ Yeni sipariş oluşturuldu:', result.orderId);
         }
-        // Suriçi şubesi: masaya kaydeder etmez kategori bazlı adisyonu otomatik yazdır
-        if (isSuriciBranch && window.electronAPI?.printAdisyon) {
-          const now = new Date();
-          const currentDate = now.toLocaleDateString('tr-TR');
-          const currentTime = now.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-          const itemsWithTime = cart.map(item => ({
-            ...item,
-            staff_name: null,
-            added_date: currentDate,
-            added_time: currentTime
-          }));
-          const adisyonData = {
-            items: itemsWithTime,
-            tableName: effectiveTableName,
-            tableType: selectedTable.type,
-            orderNote: orderNote || null,
-            sale_date: currentDate,
-            sale_time: currentTime,
-            cashierOnly: true
-          };
-          setPrintToast({ status: 'printing', message: 'Kategori fişleri yazdırılıyor...' });
-          window.electronAPI.printAdisyon(adisyonData)
-            .then((printResult) => {
-              if (printResult?.success) {
-                setPrintToast({ status: 'success', message: 'Kategori fişleri yazdırıldı' });
-              } else {
-                setPrintToast({ status: 'error', message: printResult?.error || 'Kategori fişleri yazdırılamadı' });
-              }
-            })
-            .catch((printError) => {
-              console.error('Suriçi otomatik adisyon yazdırma hatası:', printError);
-              setPrintToast({ status: 'error', message: 'Kategori fişleri yazdırılamadı' });
-            });
-        }
-
-        // Diğer şubeler: adisyon otomatik yazdırılmaz (kullanıcı isterse Adisyon Yazdır ile yazdırabilir)
         preparedPrintJobIdRef.current = null;
         
         // Sepeti temizle
@@ -843,7 +778,7 @@ function App() {
         setSaleSuccessInfo({ 
           totalAmount, 
           paymentMethod: 'Masaya Kaydedildi',
-          tableName: effectiveTableName
+          tableName: selectedTable.name
         });
         // Masalar görünümünü yenile
         setTableRefreshTrigger(Date.now());
@@ -1459,7 +1394,7 @@ function App() {
                   style={{ fontSize: 'var(--pos-fs-input)' }}
                 >
                   <span className="text-[var(--pos-text-secondary)]">
-                    {isSuriciBranch ? 'Müşteri' : 'Masa'}
+                    Masa
                   </span>
                   <span className="mx-1.5 text-[var(--pos-text-tertiary)]">·</span>
                   <span className="font-semibold break-words">{selectedTable.name}</span>
@@ -1588,7 +1523,6 @@ function App() {
               onRequestAdisyon={requestAdisyon}
               totalAmount={getTotalAmount()}
               selectedTable={selectedTable}
-              isSuriciBranch={isSuriciBranch}
               orderNote={orderNote}
               onOrderNoteChange={setOrderNote}
               onToggleGift={toggleGift}
@@ -1791,61 +1725,6 @@ function App() {
 
       <SupportNoticeModal open={supportNoticeOpen} onClose={() => setSupportNoticeOpen(false)} />
 
-      {showSuriciNameModal && (
-        <div className="fixed inset-0 z-[120] bg-black/55 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-lg bg-white rounded-3xl border border-pink-100 theme-sultan:border-emerald-100 shadow-2xl p-7">
-            <div className="mb-5">
-              <h3 className="text-2xl font-extrabold text-slate-900">İsim Soyisim</h3>
-              <p className="text-sm text-slate-500 mt-1">
-                Masaya kaydetmeden önce müşteri adını girin.
-              </p>
-            </div>
-            <input
-              type="text"
-              value={suriciGuestName}
-              onChange={(e) => setSuriciGuestName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  const val = suriciGuestName.trim();
-                  if (!val) return;
-                  setShowSuriciNameModal(false);
-                  suriciNameResolverRef.current?.(val);
-                  suriciNameResolverRef.current = null;
-                }
-              }}
-              placeholder="Örn: Ahmet Yılmaz"
-              className="w-full px-4 py-3 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-pink-500 theme-sultan:focus:ring-emerald-500"
-              autoFocus
-            />
-            <div className="mt-6 flex items-center justify-end gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowSuriciNameModal(false);
-                  suriciNameResolverRef.current?.('');
-                  suriciNameResolverRef.current = null;
-                }}
-                className="px-5 py-2.5 rounded-xl border border-slate-300 text-slate-700 font-semibold hover:bg-slate-50"
-              >
-                İptal
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const val = suriciGuestName.trim();
-                  if (!val) return;
-                  setShowSuriciNameModal(false);
-                  suriciNameResolverRef.current?.(val);
-                  suriciNameResolverRef.current = null;
-                }}
-                className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-pink-600 to-fuchsia-600 text-white font-bold hover:from-pink-700 hover:to-fuchsia-700 theme-sultan:from-emerald-600 theme-sultan:to-green-600 theme-sultan:hover:from-emerald-700 theme-sultan:hover:to-green-700"
-              >
-                Kaydet
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
     </div>
     </>

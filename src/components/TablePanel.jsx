@@ -24,6 +24,8 @@ import {
   MAKARA_SURICI_OUTSIDE_TABLE_NUMBERS,
   getInsideTableCount,
   getOutsideTableNumbers,
+  getOutsideDisplayNumber,
+  getOutsideTableName,
 } from '../constants/makaraMasaLayout';
 import TableGridCard from './tables/TableGridCard';
 import {
@@ -135,8 +137,8 @@ const TablePanel = ({ onSelectTable, branchKey, refreshTrigger, autoOpenOrderId,
       setSelectedType('inside');
     }
   }, [isSultanBranch, selectedType]);
-  const singularLabel = isSuriciBranch ? 'Müşteri' : 'Masa';
-  const pluralLabel = isSuriciBranch ? 'Müşteriler' : 'Masalar';
+  const singularLabel = 'Masa';
+  const pluralLabel = 'Masalar';
 
   const showToast = (message, type = 'info') => {
     setToast({ message, type, show: true });
@@ -156,13 +158,22 @@ const TablePanel = ({ onSelectTable, branchKey, refreshTrigger, autoOpenOrderId,
 
   const outsideTables = useMemo(() => {
     if (isSultanBranch) return [];
-    return getOutsideTableNumbers(branchKey).map((tableNumber) => ({
+    const numbers = [...getOutsideTableNumbers(branchKey)];
+    if (isSuriciBranch) {
+      // Retired tables remain visible until already-open orders are closed.
+      MAKARA_SURICI_OUTSIDE_TABLE_NUMBERS.forEach((num, i) => {
+        if (i < 11) return;
+        if (tableOrders.some((o) => o.status === 'pending' &&
+          (o.table_id === `outside-${num}` || o.table_id === `outside-${i + 1}`))) numbers.push(num);
+      });
+    }
+    return numbers.map((tableNumber) => ({
       id: `outside-${tableNumber}`,
-      number: tableNumber,
+      number: getOutsideDisplayNumber(branchKey, tableNumber),
       type: 'outside',
-      name: `Masa ${tableNumber}`
+      name: getOutsideTableName(branchKey, tableNumber)
     }));
-  }, [isSultanBranch, branchKey]);
+  }, [isSultanBranch, isSuriciBranch, branchKey, tableOrders]);
 
   // Paket masaları (iç + dış hepsi tek blokta)
   const packageTablesInside = useMemo(() => Array.from({ length: 5 }, (_, i) => ({
@@ -178,11 +189,6 @@ const TablePanel = ({ onSelectTable, branchKey, refreshTrigger, autoOpenOrderId,
     name: `Paket ${i + 6}` // Paket 6-10
   })), []);
   const packageTables = useMemo(() => [...packageTablesInside, ...packageTablesOutside], [packageTablesInside, packageTablesOutside]);
-  const suriciUnifiedTables = useMemo(
-    () => [...insideTables, ...outsideTables, ...packageTables],
-    [insideTables, outsideTables, packageTables]
-  );
-
   const sultanTablesFlat = useMemo(() => buildSultanTablesFlat(), []);
 
   const sultanTablesInSection = useMemo(
@@ -205,16 +211,6 @@ const TablePanel = ({ onSelectTable, branchKey, refreshTrigger, autoOpenOrderId,
       package: { filled: countOccupiedInList(packageTables), total: packageTables.length },
     }),
     [insideTables, outsideTables, packageTables, countOccupiedInList]
-  );
-
-  const suriciFloorStats = useMemo(
-    () => ({
-      all: {
-        filled: countOccupiedInList(suriciUnifiedTables),
-        total: suriciUnifiedTables.length,
-      },
-    }),
-    [suriciUnifiedTables, countOccupiedInList]
   );
 
   /** Sultan bölüm sekmeleri: dolu / toplam masa (örn. 3/14) */
@@ -667,18 +663,6 @@ const TablePanel = ({ onSelectTable, branchKey, refreshTrigger, autoOpenOrderId,
       })).filter((g) => g.items.length > 0);
     }
 
-    if (isSuriciBranch) {
-      const items = toOccupiedItems(suriciUnifiedTables);
-      if (!items.length) return [];
-      return [{
-        key: 'all',
-        label: 'Aktif müşteriler',
-        variant: 'surici',
-        gridClass: 'grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2 md:gap-2.5',
-        items,
-      }];
-    }
-
     return [
       {
         key: 'inside',
@@ -704,9 +688,7 @@ const TablePanel = ({ onSelectTable, branchKey, refreshTrigger, autoOpenOrderId,
   }, [
     getTableOrder,
     isSultanBranch,
-    isSuriciBranch,
     sultanTablesFlat,
-    suriciUnifiedTables,
     insideTables,
     outsideTables,
     packageTables,
@@ -1720,7 +1702,7 @@ const TablePanel = ({ onSelectTable, branchKey, refreshTrigger, autoOpenOrderId,
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
               </svg>
             </span>
-            {isSuriciBranch ? 'Müşteri Aktar' : 'Masa Aktar'}
+            Masa Aktar
           </button>
           <span className="flex h-8 w-5 shrink-0 items-center justify-center" aria-hidden>
             <span className="h-3.5 w-px bg-gradient-to-b from-transparent via-slate-300 to-transparent" />
@@ -1734,7 +1716,7 @@ const TablePanel = ({ onSelectTable, branchKey, refreshTrigger, autoOpenOrderId,
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
               </svg>
             </span>
-            {isSuriciBranch ? 'Müşteri Birleştir' : 'Masa Birleştir'}
+            Masa Birleştir
           </button>
           <span className="flex h-8 w-5 shrink-0 items-center justify-center" aria-hidden>
             <span className="h-3.5 w-px bg-gradient-to-b from-transparent via-slate-300 to-transparent" />
@@ -2240,11 +2222,11 @@ const TablePanel = ({ onSelectTable, branchKey, refreshTrigger, autoOpenOrderId,
         </div>
       ) : (
         <>
-          {(isSultanBranch || isSuriciBranch) && (
+          {isSultanBranch && (
             <OccupiedTablesPanel
               groups={occupiedTableGroups}
               onTableClick={handleTableClick}
-              title={isSuriciBranch ? 'Dolu müşteriler' : 'Dolu masalar'}
+              title="Dolu masalar"
             />
           )}
 
@@ -2301,29 +2283,6 @@ const TablePanel = ({ onSelectTable, branchKey, refreshTrigger, autoOpenOrderId,
                 </div>
               </TablesSectionBlock>
             </div>
-          ) : isSuriciBranch ? (
-            <TablesSectionBlock
-              title="Tüm müşteriler"
-              filled={suriciFloorStats.all.filled}
-              total={suriciFloorStats.all.total}
-              icon={
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" />
-                </svg>
-              }
-            >
-              <div className="grid grid-cols-5 sm:grid-cols-6 md:grid-cols-8 lg:grid-cols-10 gap-2 md:gap-2.5">
-                {suriciUnifiedTables.map((table) => (
-                  <TableGridCard
-                    key={table.id}
-                    table={table}
-                    order={getTableOrder(table.id)}
-                    variant="surici"
-                    onClick={() => handleTableClick(table)}
-                  />
-                ))}
-              </div>
-            </TablesSectionBlock>
           ) : (
             <div className="ml-[calc(50%-50vw)] w-screen max-w-[100vw] px-6">
               <OccupiedTablesPanel
@@ -2351,7 +2310,7 @@ const TablePanel = ({ onSelectTable, branchKey, refreshTrigger, autoOpenOrderId,
                         key={table.id}
                         table={table}
                         order={getTableOrder(table.id)}
-                        variant="compact"
+                        variant={isSuriciBranch ? 'default' : 'compact'}
                         onClick={() => handleTableClick(table)}
                       />
                     ))}
@@ -2377,7 +2336,7 @@ const TablePanel = ({ onSelectTable, branchKey, refreshTrigger, autoOpenOrderId,
                             key={table.id}
                             table={table}
                             order={getTableOrder(table.id)}
-                            variant="compact"
+                            variant={isSuriciBranch ? 'default' : 'compact'}
                             onClick={() => handleTableClick(table)}
                           />
                         ))}
@@ -2440,7 +2399,6 @@ const TablePanel = ({ onSelectTable, branchKey, refreshTrigger, autoOpenOrderId,
           order={selectedOrder}
           items={orderItems}
           itemsLoading={orderItemsLoading}
-          customerMode={isSuriciBranch}
           branchKey={branchKey}
           onClose={() => {
             setShowModal(false);

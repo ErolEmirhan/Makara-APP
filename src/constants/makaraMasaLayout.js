@@ -19,8 +19,23 @@ export function getInsideTableCount(branchKey) {
 }
 
 /** Şubenin dış salon masa numaraları (`outside-<numara>`) */
+export const MAKARA_SURICI_ACTIVE_OUTSIDE_COUNT = 11;
+
+export function getOutsideDisplayNumber(branchKey, n) {
+  if (branchKey !== 'makarasur') return n;
+  const idx = MAKARA_SURICI_OUTSIDE_TABLE_NUMBERS.indexOf(Number(n));
+  return idx >= 0 ? idx + 1 : Number(n);
+}
+
+export function getOutsideTableName(branchKey, n) {
+  const display = getOutsideDisplayNumber(branchKey, n);
+  return branchKey === 'makarasur'
+    ? `${display <= MAKARA_SURICI_ACTIVE_OUTSIDE_COUNT ? 'Dış Masa' : 'Eski Dış Masa'} ${display}`
+    : `Masa ${display}`;
+}
+
 export function getOutsideTableNumbers(branchKey) {
-  if (branchKey === 'makarasur') return MAKARA_SURICI_OUTSIDE_TABLE_NUMBERS;
+  if (branchKey === 'makarasur') return MAKARA_SURICI_OUTSIDE_TABLE_NUMBERS.slice(0, MAKARA_SURICI_ACTIVE_OUTSIDE_COUNT);
   if (branchKey === 'bosna') return MAKARA_BOSNA_OUTSIDE_TABLE_NUMBERS;
   return [];
 }

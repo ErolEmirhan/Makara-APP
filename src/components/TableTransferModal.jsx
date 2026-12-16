@@ -6,6 +6,8 @@ import {
   MAKARA_SURICI_OUTSIDE_TABLE_NUMBERS,
   getInsideTableCount,
   getOutsideTableNumbers,
+  getOutsideDisplayNumber,
+  getOutsideTableName,
 } from '../constants/makaraMasaLayout';
 
 const TableTransferModal = ({
@@ -43,9 +45,9 @@ const TableTransferModal = ({
   const outsideTables = !isSultanBranch
     ? getOutsideTableNumbers(branchKey).map((tableNumber) => ({
         id: `outside-${tableNumber}`,
-        number: tableNumber,
+        number: getOutsideDisplayNumber(branchKey, tableNumber),
         type: 'outside',
-        name: `Masa ${tableNumber}`
+        name: getOutsideTableName(branchKey, tableNumber)
       }))
     : [];
 

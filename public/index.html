@@ -866,9 +866,9 @@
           updateStats(sales);
           showLoading(false);
           
-          // Cache'den yüklendi, arka planda güncelle
-          // Real-time listener zaten güncelleyecek
-          return;
+          // Cache ekrana anında gelir; ancak doğruluk için Firestore'dan
+          // aynı açılışta mutlaka taze veri de çekilir. Eski davranış burada
+          // return ederek 2 dakika boyunca eksik ciroyu ekranda bırakıyordu.
         }
       } catch (e) {
         console.warn('Cache okuma hatası:', e);
@@ -1264,14 +1264,10 @@
           console.warn('Cache yazma hatası:', e);
         }
         
-        // Sadece "Satış Geçmişi" sekmesindeyse görünümü render et ve istatistikleri güncelle
-        if (activeTab === 'sales') {
-          renderCurrentView();
-          updateStats(sales);
-        }
-        // Diğer sekmelerde sadece istatistikleri güncelle (görünümü render etme)
-        // Böylece masa siparişi kaydedildiğinde veya iptal olduğunda anlık güncellenir
-        // Not: updateStats sadece "Satış Geçmişi" sekmesinde görünür, bu yüzden burada çağırmaya gerek yok
+        // Yeni satışlar hangi sekme açık olursa olsun ciro özetini güncellesin.
+        // Görünümün tamamını yalnızca Satış Geçmişi sekmesinde yeniden çiz.
+        if (activeTab === 'sales') renderCurrentView();
+        updateStats(sales);
       }, (error) => {
         console.error('Real-time listener hatası:', error);
       });

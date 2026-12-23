@@ -2253,7 +2253,9 @@ ipcMain.handle('activate-branch', async (event, branchKey) => {
   try {
     const next = activateBranchChain.then(() => activateBranch(branchKey));
     activateBranchChain = next.then(() => {}).catch(() => {});
-    return await next;
+    const result = await next;
+    if (result?.success && activeBranchKey === 'bosna') prewarmPrintWindow();
+    return result;
   } catch (error) {
     console.error('activate-branch hatası:', error);
     return { success: false, error: error.message || 'Şube aktifleştirilemedi' };
@@ -6955,9 +6957,15 @@ ipcMain.handle('print-receipt', async (event, receiptData) => {
       console.log(`      Kategori: ${job.categoryId}, Ürün sayısı: ${job.items.length}`);
     });
     
-    // 3. Her yazdırma işini sırayla gerçekleştir
+    // Bosna: farklı yazıcılara aynı anda gönder; aynı yazıcının sırasını lane korur.
     const printResults = [];
-    
+    if (activeBranchKey === 'bosna') {
+      const startTogether = createPrintBatchStart(printJobs.map(job => job.printerName));
+      printResults.push(...await Promise.all(printJobs.map(job => printToPrinter(
+        job.printerName, job.printerType, job.receiptData,
+        job.isProductionReceipt || false, job.items, null, { startTogether }
+      ))));
+    } else {
     for (let i = 0; i < printJobs.length; i++) {
       const job = printJobs[i];
       console.log(`\n🖨️ YAZDIRMA ${i + 1}/${printJobs.length} BAŞLIYOR`);
@@ -6986,7 +6994,8 @@ ipcMain.handle('print-receipt', async (event, receiptData) => {
         await new Promise(resolve => setTimeout(resolve, 0));
       }
     }
-    
+    }
+
     const successCount = printResults.filter(r => r.success).length;
     
     console.log(`\n=== YAZDIRMA İŞLEMİ TAMAMLANDI ===`);
@@ -7058,6 +7067,33 @@ function resolvePrinterDeviceName(printerName) {
 // aynı yazıcıya giden fişler yine sırayla gider. Tek ortak kuyrukta yazıcılar birbirini bekliyordu.
 const printLanes = new Map();
 
+/** Aynı siparişin farklı yazıcıları baskıya hazır olduğunda tek seferde başlat.
+ * Yavaş/dolu bir yazıcı diğer yazıcıları sonsuza kadar bekletmez.
+ * Aynı yazıcıda peş peşe gelen fişler mevcut lane kuyruğunu kullanır.
+ */
+function createPrintBatchStart(printerNames, maxWaitMs = 100) {
+  const expected = new Set(printerNames.map(name => String(name || '__default__')));
+  if (expected.size < 2) return null;
+  const ready = new Set();
+  let release;
+  let timer = null;
+  let released = false;
+  const gate = new Promise(resolve => { release = resolve; });
+  const open = () => {
+    if (released) return;
+    released = true;
+    if (timer) clearTimeout(timer);
+    release();
+  };
+  return (printerName) => {
+    if (released) return gate;
+    ready.add(String(printerName || '__default__'));
+    if (ready.size >= expected.size) open();
+    else if (!timer) timer = setTimeout(open, maxWaitMs);
+    return gate;
+  };
+}
+
 function getPrintLane(printerName) {
   const key = String(printerName || '__default__');
   let lane = printLanes.get(key);
@@ -7100,10 +7136,21 @@ function prewarmPrintWindow() {
       if (a?.printerName) names.add(a.printerName);
     }
     if (db.settings?.cashierPrinter?.printerName) names.add(db.settings.cashierPrinter.printerName);
+    if (activeBranchKey === 'bosna') {
+      for (const product of db.products || []) {
+        for (const printer of product.extraPrinters || []) {
+          if (printer?.printerName) names.add(printer.printerName);
+        }
+      }
+    }
     for (const name of names) {
-      const win = getLaneWindow(getPrintLane(name));
-      const url = win.webContents.getURL();
-      if (!url || url === '') win.loadURL('about:blank').catch(() => {});
+      const lane = getPrintLane(name);
+      const warm = async () => {
+        const win = getLaneWindow(lane);
+        const url = win.webContents.getURL();
+        if (!url || url === '') await win.loadURL('about:blank');
+      };
+      lane.queue = lane.queue.then(warm, warm).catch(() => {});
     }
   } catch (_) {}
   refreshPrinterNameCache();
@@ -7170,7 +7217,9 @@ async function printHtmlNow(lane, printerName, html, options = {}) {
     duplex: 'none'
   };
   if (deviceName) printOptions.deviceName = deviceName;
+  if (options.startTogether) await options.startTogether(printerName);
   try {
+    console.log(`[print-dispatch] ${deviceName || 'Varsayılan'} ${Date.now()}`);
     await printOnce(printOptions);
   } catch (err) {
     if (options.fallbackDefault && printOptions.deviceName) {
@@ -7301,7 +7350,7 @@ function generateReceiptText(receiptData) {
 }
 
 // Yazıcıya yazdırma — HTML ile (okunaklı, düzgün düzen; metin belgesi silik/bozuk çıkıyordu)
-async function printToPrinter(printerName, printerType, receiptData, isProductionReceipt = false, productionItems = null, rawHTML = null) {
+async function printToPrinter(printerName, printerType, receiptData, isProductionReceipt = false, productionItems = null, rawHTML = null, options = {}) {
   try {
     const receiptType = isProductionReceipt ? 'ÜRETİM FİŞİ' : rawHTML ? 'ÖZEL FİŞ' : 'KASA FİŞİ';
     console.log(`   [printToPrinter] ${receiptType} (HTML): "${printerName || 'Varsayılan'}"`);
@@ -7310,7 +7359,7 @@ async function printToPrinter(printerName, printerType, receiptData, isProductio
       : isProductionReceipt
         ? generateProductionReceiptHTML(productionItems || receiptData.items, receiptData)
         : generateReceiptHTML(receiptData);
-    await enqueueHtmlPrint(printerName, receiptHTML);
+    await enqueueHtmlPrint(printerName, receiptHTML, options);
     return { success: true, printerName: printerName || 'Varsayılan' };
   } catch (error) {
     console.error(`   [printToPrinter] Hata:`, error.message);
@@ -8420,6 +8469,7 @@ ipcMain.handle('assign-category-to-printer', (event, assignmentData) => {
   }
   
   saveDatabase();
+  if (activeBranchKey === 'bosna') prewarmPrintWindow();
   return { success: true, assignment };
 });
 
@@ -8476,6 +8526,7 @@ ipcMain.handle('set-cashier-printer', (event, printerData) => {
     };
   }
   saveDatabase();
+  if (activeBranchKey === 'bosna') prewarmPrintWindow();
   console.log('💰 Kasa yazıcısı ayarlandı:', db.settings.cashierPrinter);
   return { success: true, cashierPrinter: db.settings.cashierPrinter };
 });
@@ -8808,11 +8859,11 @@ ipcMain.handle('reprint-table-orders', async (event, orderId) => {
 });
 
 // Adisyon yazdırma — HTML ile (okunaklı; metin belgesi silik/bozuk çıkıyordu)
-async function printAdisyonToPrinter(printerName, printerType, items, adisyonData) {
+async function printAdisyonToPrinter(printerName, printerType, items, adisyonData, options = {}) {
   try {
     console.log(`   [printAdisyonToPrinter] Adisyon (HTML): "${printerName || 'Varsayılan'}"`);
     const adisyonHTML = generateAdisyonHTML(items, adisyonData);
-    await enqueueHtmlPrint(printerName, adisyonHTML);
+    await enqueueHtmlPrint(printerName, adisyonHTML, options);
     return { success: true, printerName: printerName || 'Varsayılan' };
   } catch (error) {
     console.error(`   [printAdisyonToPrinter] Hata:`, error.message);
@@ -9052,8 +9103,9 @@ async function printPreparedHtmlReceipts(printerNameToHtml) {
   if (!printerNameToHtml || typeof printerNameToHtml !== 'object') return;
   const entries = Object.entries(printerNameToHtml);
   if (entries.length === 0) return;
+  const startTogether = activeBranchKey === 'bosna' ? createPrintBatchStart(entries.map(([name]) => name)) : null;
   await Promise.all(entries.map(([name, html]) =>
-    enqueueHtmlPrint(name, html).catch(err => console.error(`Hazır fiş yazdırma ${name}:`, err?.message || err))
+    enqueueHtmlPrint(name, html, { startTogether }).catch(err => console.error(`Hazır fiş yazdırma ${name}:`, err?.message || err))
   ));
 }
 
@@ -9215,6 +9267,7 @@ async function printAdisyonByCategory(items, adisyonData) {
       
       // 4. Tüm yazıcılara AYNI ANDA gönder (paralel) — basmaz basmaz fiş çıksın
       const printJobs = Array.from(printerGroupsMap.values());
+      const startTogether = printBranch === 'bosna' ? createPrintBatchStart(printJobs.map(job => job.printerName)) : null;
       const printPromises = printJobs.map(job => {
         const allItemsWithCategory = [];
         job.categories.forEach(cat => {
@@ -9242,7 +9295,7 @@ async function printAdisyonByCategory(items, adisyonData) {
           qrCodeDataURL: adisyonData.includeAddressQr === false ? null : (adisyonData.qrCodeDataURL || null),
           customer_address: adisyonData.includeAddressQr === false ? null : (adisyonData.customer_address || null)
         };
-        return printAdisyonToPrinter(job.printerName, job.printerType, allItemsWithCategory, printerAdisyonData)
+        return printAdisyonToPrinter(job.printerName, job.printerType, allItemsWithCategory, printerAdisyonData, { startTogether })
           .catch(err => {
             console.error(`      ❌ ${job.printerName}:`, err?.message || err);
             return { success: false, error: err?.message };
@@ -18018,7 +18071,8 @@ async function printPreloadedJob(printJobId) {
   const receipts = job.receipts || [];
   console.log(`[printPreloadedJob] ${receipts.length} yazıcı için yazdırma başlıyor`);
   if (!receipts.length) throw new Error('Hazır fişte yazıcı bulunamadı');
-  const results = await Promise.allSettled(receipts.map(({ printerName, html }) => enqueueHtmlPrint(printerName, html)));
+  const startTogether = activeBranchKey === 'bosna' ? createPrintBatchStart(receipts.map(receipt => receipt.printerName)) : null;
+  const results = await Promise.allSettled(receipts.map(({ printerName, html }) => enqueueHtmlPrint(printerName, html, { startTogether })));
   const failures = results.flatMap((result, i) => result.status === 'rejected' ? [`${receipts[i].printerName}: ${result.reason?.message || result.reason}`] : []);
   if (failures.length) throw new Error(failures.join('; '));
   return true;
@@ -18053,8 +18107,9 @@ async function printPwaOrderReceipts(itemsWithStaff, adisyonData, options = {}) 
   console.log(`[PWA print] Yazıcılar: [${printerNames.join(', ') || 'yok'}]`);
 
   if (printerNames.length > 0) {
+    const startTogether = activeBranchKey === 'bosna' ? createPrintBatchStart(printerNames) : null;
     await Promise.all(printerNames.map((printerName) =>
-      enqueueHtmlPrint(printerName, htmlReceipts[printerName], { go: options.go })
+      enqueueHtmlPrint(printerName, htmlReceipts[printerName], { go: options.go, startTogether })
         .catch((err) => console.error(`[PWA print] ${printerName}:`, err?.message || err))
     ));
     return options.go ? options.go : true;

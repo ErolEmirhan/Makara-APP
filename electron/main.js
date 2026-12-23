@@ -20725,11 +20725,12 @@ async function syncAllStaffToFirestore(options = {}) {
 
 // ── PWA sipariş kuyruğu (Firestore mobile_orders → yazdır + yerel db) ───────
 const mobileOrdersProcessing = new Set();
+let bosnaMobileOrdersQueue = null;
 const MOBILE_QUEUE_OWNER = `${os.hostname()}-${process.pid}`;
 const PWA_PRINT_ARM_TIMEOUT_MS = 8000;
 /** Kilit bu sürede gelmezse (kota dolu, ağ yok) sipariş yine de bu kasada işlenir. */
 const PWA_CLAIM_TIMEOUT_MS = 6000;
-/** Bundan eski bekleyen kayıtlar otomatik işlenmez: geç açılan/kotası dönen kasa eski siparişleri basmasın. */
+/** Diğer şubelerde ve PWA yönetim işlemlerinde eski kayıtlar otomatik işlenmez; Bosna siparişleri kalıcı kuyruktadır. */
 const PWA_STALE_MS = 20 * 60 * 1000;
 const PWA_DONE_IDS_LIMIT = 1000;
 
@@ -21027,7 +21028,9 @@ async function handleFirestoreMobileOrder(docSnap) {
   }
 
   const createdMs = pwaDocCreatedMs(data);
-  if (createdMs != null && Date.now() - createdMs > PWA_STALE_MS) {
+  const persistentBosnaOrder = activeBranchKey === 'bosna' &&
+    (!data.branchKey || data.branchKey === 'bosna') && !isMobileQueueAction(data);
+  if (!persistentBosnaOrder && createdMs != null && Date.now() - createdMs > PWA_STALE_MS) {
     if (tablesFirestore && tablesFirebaseDoc && firebaseUpdateDoc && !mobileOrdersProcessing.has(docId)) {
       mobileOrdersProcessing.add(docId);
       const ref = tablesFirebaseDoc(tablesFirestore, 'mobile_orders', docId);
@@ -21137,6 +21140,10 @@ async function handleFirestoreMobileOrder(docSnap) {
 }
 
 function stopMobileOrdersFirestoreListener() {
+  if (bosnaMobileOrdersQueue) {
+    bosnaMobileOrdersQueue.stop();
+    bosnaMobileOrdersQueue = null;
+  }
   try {
     if (mobileOrdersRealtimeUnsubscribe) mobileOrdersRealtimeUnsubscribe();
   } catch (_) {}
@@ -21152,6 +21159,33 @@ function startMobileOrdersFirestoreListener() {
   try {
     const colRef = tablesFirebaseCollection(tablesFirestore, 'mobile_orders');
     const q = firebaseQuery(colRef, firebaseWhere('status', '==', 'pending'));
+    if (activeBranchKey === 'bosna') {
+      const { createBosnaMobileOrderQueue } = require('./bosna-mobile-order-queue');
+      const sourceDb = tablesFirestore;
+      const queue = createBosnaMobileOrderQueue({
+        handle: handleFirestoreMobileOrder,
+        isActive: () => activeBranchKey === 'bosna' && tablesFirestore === sourceDb && bosnaMobileOrdersQueue === queue,
+        onError: (err, id) => console.error('Bosna PWA sipariş kuyruğu:', id, err),
+      });
+      bosnaMobileOrdersQueue = queue;
+      // İlk sunucu snapshot'ı kasa kapalıyken biriken bütün pending kayıtları içerir.
+      // Ayrı startup taramasıyla yarıştırma: aynı kuyruğa gelen her sipariş tek tek işlenir.
+      mobileOrdersRealtimeUnsubscribe = firebaseOnSnapshot(q, { includeMetadataChanges: true }, (snapshot) => {
+        if (!snapshot.metadata.fromCache && bosnaMobileOrdersQueue === queue) {
+          queue.replace(snapshot.docs);
+        }
+      }, (err) => {
+        console.error('Bosna PWA sipariş dinleyici hatası:', err);
+        queue.stop();
+        setTimeout(() => {
+          if (activeBranchKey === 'bosna' && tablesFirestore === sourceDb && bosnaMobileOrdersQueue === queue) {
+            startMobileOrdersFirestoreListener();
+          }
+        }, 30000);
+      });
+      console.log('✅ Bosna PWA kalıcı, sıralı sipariş kuyruğu aktif');
+      return;
+    }
     mobileOrdersRealtimeUnsubscribe = firebaseOnSnapshot(q, (snapshot) => {
       snapshot.docChanges().forEach((change) => {
         if (change.type === 'added' || change.type === 'modified') {

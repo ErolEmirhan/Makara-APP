@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, memo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, memo } from 'react';
 import { createPortal } from 'react-dom';
 import Toast from './Toast';
 import { getCachedProductImageUrl, registerProductImage, resolveProductImage } from '../utils/productImageCache';
@@ -14,6 +14,8 @@ const roundMoney = (x) => Math.round(Number(x) * 100) / 100;
 
 const TableOrderModal = ({ order, items, itemsLoading = false, customerMode = false, branchKey = 'makara', onClose, onCompleteTable, onPartialPayment, onPartialComplete, onRequestAdisyon, onAddItems, onItemCancelled, onCancelEntireTable, onTransferItems, onGiftApplied }) => {
   const [sessionDuration, setSessionDuration] = useState('');
+  const [reprinting, setReprinting] = useState(false);
+  const reprintBusy = useRef(false);
   const [selectedItemDetail, setSelectedItemDetail] = useState(null);
   const [cancellingItemId, setCancellingItemId] = useState(null);
   const [cancelConfirmItem, setCancelConfirmItem] = useState(null);
@@ -741,6 +743,21 @@ const TableOrderModal = ({ order, items, itemsLoading = false, customerMode = fa
     }
   };
 
+  const handleReprint = async () => {
+    if (reprintBusy.current || !window.electronAPI?.reprintTableOrders) return;
+    reprintBusy.current = true;
+    setReprinting(true);
+    try {
+      const result = await window.electronAPI.reprintTableOrders(order.id);
+      showToast(result?.success ? 'Sipariş fişleri yazıcıya gönderildi' : (result?.error || 'Sipariş fişleri yazdırılamadı'), result?.success ? 'success' : 'error');
+    } catch (error) {
+      showToast(error?.message || 'Sipariş fişleri yazdırılamadı', 'error');
+    } finally {
+      reprintBusy.current = false;
+      setReprinting(false);
+    }
+  };
+
   const tableTypeLabel = (() => {
     const type = order.table_type;
     if (type === 'inside') return 'İç';
@@ -819,6 +836,13 @@ const TableOrderModal = ({ order, items, itemsLoading = false, customerMode = fa
           </div>
           {order.status === 'pending' && (
             <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+              {branchKey === 'bosna' && window.electronAPI?.reprintTableOrders && (
+                <button type="button" onClick={handleReprint} disabled={showPartialPay || itemsLoading || !items.length || reprinting}
+                  className="inline-flex items-center gap-2 rounded-2xl bg-white px-4 py-2.5 text-sm font-semibold text-violet-700 shadow-sm transition hover:bg-violet-50 disabled:opacity-50 disabled:cursor-not-allowed">
+                  <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 9V3h12v6M6 18H4a2 2 0 01-2-2v-5a2 2 0 012-2h16a2 2 0 012 2v5a2 2 0 01-2 2h-2M6 14h12v7H6z"/></svg>
+                  {reprinting ? 'Yazdırılıyor…' : 'Siparişleri tekrar yazdır'}
+                </button>
+              )}
               {groupedItems.length > 0 && (
                 <button
                   type="button"

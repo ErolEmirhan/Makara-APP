@@ -84,7 +84,8 @@ const path = require('path');
 const APP_ROOT = global.__MAKARA_APP_ROOT || path.join(__dirname, '..');
 const MAKARA_BOOT = global.__MAKARA_BOOT || null;
 const fs = require('fs');
-const { execSync, spawnSync, spawn } = require('child_process');
+const { execSync, execFile, spawnSync, spawn } = require('child_process');
+const execFileAsync = require('util').promisify(execFile);
 const express = require('express');
 const cors = require('cors');
 const http = require('http');
@@ -3150,15 +3151,14 @@ ipcMain.handle('create-table-order', async (event, orderData) => {
     }
   }
 
+  let itemIdCursor = nextTableOrderItemId();
   if (existingOrder) {
     // Mevcut siparişe ekle
     // Her sipariş için ayrı kayıt oluştur (aynı ürün olsa bile, farklı saat bilgisiyle)
     // Böylece kategori bazlı yazdırmada her siparişin kendi bilgileri kullanılır
     orderId = existingOrder.id;
     items.forEach(newItem => {
-      const itemId = (db.tableOrderItems || []).length > 0 
-        ? Math.max(...db.tableOrderItems.map(oi => oi.id)) + 1 
-        : 1;
+      const itemId = itemIdCursor++;
       if (!db.tableOrderItems) db.tableOrderItems = [];
       db.tableOrderItems.push({
         id: itemId,
@@ -3202,9 +3202,7 @@ ipcMain.handle('create-table-order', async (event, orderData) => {
 
     // Sipariş itemlarını ekle
     items.forEach(item => {
-      const itemId = db.tableOrderItems.length > 0 
-        ? Math.max(...db.tableOrderItems.map(oi => oi.id)) + 1 
-        : 1;
+      const itemId = itemIdCursor++;
         
       if (!db.tableOrderItems) db.tableOrderItems = [];
       db.tableOrderItems.push({
@@ -3293,7 +3291,9 @@ ipcMain.handle('get-table-order-items', (event, orderId) => {
 function nextTableOrderItemId() {
   const arr = db.tableOrderItems || [];
   if (arr.length === 0) return 1;
-  return Math.max(...arr.map((oi) => oi.id)) + 1;
+  let maxId = -Infinity;
+  for (const item of arr) maxId = Math.max(maxId, item.id);
+  return maxId + 1;
 }
 
 /** groupRowKey son eki: _true / _false — ürün id'si alt çizgi içerebilir. */
@@ -7007,23 +7007,23 @@ ipcMain.handle('print-receipt', async (event, receiptData) => {
 });
 
 // Yazıcı listesi: tıklamada PowerShell/WMI çalıştırılmaz (o tarama tek başına birkaç saniye sürüyordu).
-let _printerNamesCache = { list: null, at: 0 };
+let _printerNamesCache = { list: null, aliases: [], at: 0 };
 let _printerRefreshPromise = null;
 function refreshPrinterNameCache() {
   if (_printerRefreshPromise) return _printerRefreshPromise;
-  _printerRefreshPromise = (async () => {
+  _printerRefreshPromise = Promise.resolve().then(async () => {
     try {
       const wc = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null;
       if (!wc) return;
       const printers = await wc.getPrintersAsync();
       const names = (printers || []).map((p) => p && p.name).filter(Boolean);
-      if (names.length) _printerNamesCache = { list: names, at: Date.now() };
+      _printerNamesCache = { list: names, aliases: (printers || []).filter(p => p?.name && p?.displayName), at: Date.now() };
     } catch (err) {
       console.warn('Yazıcı listesi alınamadı:', err?.message || err);
     } finally {
       _printerRefreshPromise = null;
     }
-  })();
+  });
   return _printerRefreshPromise;
 }
 function getAvailablePrinterNames() {
@@ -7042,6 +7042,11 @@ function resolvePrinterDeviceName(printerName) {
   const exact = available.find((p) => p === printerName);
   if (exact) return exact;
   const wanted = String(printerName).toLocaleLowerCase('tr-TR');
+  const sameName = available.find(p => String(p).trim().toLowerCase() === String(printerName).trim().toLowerCase());
+  if (sameName) return sameName;
+  const alias = (_printerNamesCache.aliases || []).filter(p => String(p.displayName).trim().toLowerCase() === String(printerName).trim().toLowerCase());
+  if (alias.length === 1) return alias[0].name;
+  if (activeBranchKey === 'bosna') return printerName;
   const partial = available.find((p) => {
     const name = String(p).toLocaleLowerCase('tr-TR');
     return name.includes(wanted) || wanted.includes(name);
@@ -7094,6 +7099,7 @@ function prewarmPrintWindow() {
     for (const a of db.printerAssignments || []) {
       if (a?.printerName) names.add(a.printerName);
     }
+    if (db.settings?.cashierPrinter?.printerName) names.add(db.settings.cashierPrinter.printerName);
     for (const name of names) {
       const win = getLaneWindow(getPrintLane(name));
       const url = win.webContents.getURL();
@@ -7136,7 +7142,13 @@ async function printHtmlNow(lane, printerName, html, options = {}) {
   win.setSize(302, height);
   await new Promise((r) => setTimeout(r, 16));
   if (options.go && !(await options.go)) return false;
+  if (activeBranchKey === 'bosna' && printerName && (!_printerNamesCache.list || Date.now() - _printerNamesCache.at > 60000 || !_printerNamesCache.list.includes(resolvePrinterDeviceName(printerName)))) {
+    await refreshPrinterNameCache();
+  }
   const deviceName = resolvePrinterDeviceName(printerName);
+  if (activeBranchKey === 'bosna' && deviceName && Array.isArray(_printerNamesCache.list) && !_printerNamesCache.list.includes(deviceName)) {
+    throw new Error(`Seçili yazıcı Windows'ta bulunamadı: ${printerName}`);
+  }
   const printOnce = (opts) => new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('Yazdırma timeout')), 12000);
     win.webContents.print(opts, (success, errType) => {
@@ -7172,13 +7184,13 @@ async function printHtmlNow(lane, printerName, html, options = {}) {
 }
 
 // Metin belgesi olarak yazdır - temp .txt + PowerShell (yol/kaçış güvenli: -File script)
-function printRawToPrinter(printerName, text) {
+async function printRawToPrinter(printerName, text) {
   const targetName = resolvePrinterDeviceName(printerName);
   const tmpDir = os.tmpdir();
   const tmpFile = path.join(tmpDir, 'makara-print-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '.txt');
   fs.writeFileSync(tmpFile, text, { encoding: 'utf8' });
   const cleanup = () => { try { fs.unlinkSync(tmpFile); } catch (_) {} try { if (ps1Path) fs.unlinkSync(ps1Path); } catch (_) {} };
-  const ps1Path = path.join(tmpDir, 'makara-print-' + Date.now() + '.ps1');
+  const ps1Path = tmpFile + '.ps1';
   const ps1Content = targetName
     ? `$ErrorActionPreference = 'Stop'; Get-Content -LiteralPath $args[0] -Encoding UTF8 | Out-Printer -Name $args[1]`
     : `$ErrorActionPreference = 'Stop'; Get-Content -LiteralPath $args[0] -Encoding UTF8 | Out-Printer`;
@@ -7187,18 +7199,11 @@ function printRawToPrinter(printerName, text) {
     const args = targetName
       ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1Path, tmpFile, targetName]
       : ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1Path, tmpFile];
-    const result = spawnSync('powershell.exe', args, {
+    await execFileAsync('powershell.exe', args, {
       windowsHide: true,
       timeout: 20000,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe']
+      encoding: 'utf8'
     });
-    if (result.status !== 0) {
-      const errMsg = (result.stderr || result.stdout || '').trim() || 'Yazdırma hatası';
-      console.error('   [printRawToPrinter] PowerShell:', errMsg);
-      cleanup();
-      return Promise.reject(new Error(errMsg));
-    }
     console.log('   [printRawToPrinter] Gönderildi:', targetName || 'Varsayılan');
     setTimeout(cleanup, 3000);
     return Promise.resolve({ success: true, printerName: targetName || 'Varsayılan' });
@@ -8181,7 +8186,7 @@ ipcMain.handle('get-printers', async () => {
       const powershellCmd = `Get-WmiObject Win32_Printer | Select-Object Name, DisplayName, Description, Status, Default, PortName | ConvertTo-Json`;
       console.log('   PowerShell komutu çalıştırılıyor...');
       
-      const result = execSync(`powershell -Command "${powershellCmd}"`, { 
+      const { stdout: result } = await execFileAsync("powershell.exe", ["-NoProfile", "-Command", powershellCmd], { 
         encoding: 'utf-8',
         timeout: 10000 
       });
@@ -8204,7 +8209,7 @@ ipcMain.handle('get-printers', async () => {
       try {
         console.log('   Alternatif yöntem deneniyor...');
         const altCmd = `Get-Printer | ForEach-Object { [PSCustomObject]@{ Name = $_.Name; PortName = (Get-PrinterPort -PrinterName $_.Name).Name; DisplayName = $_.DisplayName; Description = $_.Comment; Status = $_.PrinterStatus; Default = $false } } | ConvertTo-Json`;
-        const altResult = execSync(`powershell -Command "${altCmd}"`, { encoding: 'utf-8', timeout: 10000 });
+        const { stdout: altResult } = await execFileAsync("powershell.exe", ["-NoProfile", "-Command", altCmd], { encoding: 'utf-8', timeout: 10000, windowsHide: true });
         if (altResult && altResult.trim()) {
           const parsed = JSON.parse(altResult);
           printersData = Array.isArray(parsed) ? parsed : [parsed];
@@ -8581,7 +8586,7 @@ ipcMain.handle('print-adisyon-by-job-id', async (event, printJobId) => {
     return { success: false, error: 'Hazır fiş bulunamadı' };
   }
   try {
-    await printPreloadedJob(printJobId);
+    if (!(await printPreloadedJob(printJobId))) return { success: false, error: 'Hazır fiş bulunamadı' };
     return { success: true };
   } catch (err) {
     console.error('print-adisyon-by-job-id hatası:', err);
@@ -8739,7 +8744,7 @@ async function printCashierAdisyonFromData(adisyonData, options = {}) {
 // Adisyon yazdırma handler - Kategori bazlı yazdırma yapar
 ipcMain.handle('print-adisyon', async (event, adisyonData) => {
   console.log('\n=== ADİSYON YAZDIRMA İŞLEMİ BAŞLADI ===');
-  console.log('📄 AdisyonData:', JSON.stringify(adisyonData, null, 2));
+  console.log('📄 Adisyon:', adisyonData?.tableType, (adisyonData?.items || []).length, 'kalem');
   
   try {
     const items = adisyonData.items || [];
@@ -8758,7 +8763,8 @@ ipcMain.handle('print-adisyon', async (event, adisyonData) => {
 
     
     // Normal kategori bazlı adisyon yazdırma (online sipariş için QR kod kategori bazlı adisyonun en altına eklenecek)
-    await printAdisyonByCategory(items, adisyonData);
+    const printResult = await printAdisyonByCategory(items, adisyonData);
+    if (activeBranchKey === 'bosna' && !printResult?.success) return printResult;
     
     // Online sipariş için cashierOnly: true olsa bile ayrı QR kod fişi yazdırma (artık kategori bazlı adisyonun içinde)
     // Bu kısım kaldırıldı - QR kod artık kategori bazlı adisyonun en altında
@@ -8771,6 +8777,33 @@ ipcMain.handle('print-adisyon', async (event, adisyonData) => {
     console.error('Hata mesajı:', error.message);
     console.error('Hata detayı:', error.stack);
     return { success: false, error: error.message };
+  }
+});
+
+// Bosna: açık masanın mevcut kalemlerini yeniden yazdır; sipariş/stok/satış kayıtlarını değiştirme.
+const reprintingTableOrders = new Set();
+ipcMain.handle('reprint-table-orders', async (event, orderId) => {
+  if (activeBranchKey !== 'bosna') return { success: false, error: 'Bu özellik Bosna şubesinde kullanılabilir' };
+  const order = (db.tableOrders || []).find(o => String(o.id) === String(orderId) && o.status === 'pending');
+  if (!order) return { success: false, error: 'Açık masa siparişi bulunamadı' };
+  const key = String(order.id);
+  if (reprintingTableOrders.has(key)) return { success: false, error: 'Bu masa zaten yazdırılıyor' };
+  const rows = (db.tableOrderItems || []).filter(item => String(item.order_id) === key && Number(item.quantity) > 0);
+  if (!rows.length) return { success: false, error: 'Yazdırılacak ürün bulunamadı' };
+  reprintingTableOrders.add(key);
+  try {
+    const items = enrichPwaOrderItemsForPrint(rows.map(row => ({
+      ...row, id: row.product_id, name: row.product_name
+    })));
+    return await printAdisyonByCategory(items, {
+      tableName: order.table_name, tableType: order.table_type,
+      sale_date: order.order_date, sale_time: order.order_time,
+      orderNote: order.order_note || null, cashierOnly: false, items
+    });
+  } catch (error) {
+    return { success: false, error: error?.message || 'Yazdırılamadı' };
+  } finally {
+    reprintingTableOrders.delete(key);
   }
 });
 
@@ -8955,7 +8988,7 @@ function prepareAdisyonHtmlReceipts(items, adisyonData) {
     });
     
     categoryItems.forEach(item => {
-      const product = db.products.find(p => String(p.id) === String(item.id));
+      const product = resolveProductForPrintItem(item);
       const extraPrinters = product?.extraPrinters || [];
       
       const printersForThisItem = [];
@@ -9037,6 +9070,9 @@ async function printAdisyonByCategory(items, adisyonData) {
       .catch(() => {});
   }
   
+  const results = [];
+  const printBranch = activeBranchKey;
+  let skippedItems = 0;
   try {
     // 1. ÖNCE: Ürünleri personel ve zaman bazında grupla
     // Her personel grubu için ayrı adisyon oluşturulacak
@@ -9073,6 +9109,7 @@ async function printAdisyonByCategory(items, adisyonData) {
     const staffGroups = Array.from(staffGroupsMap.values());
     
     for (let staffGroupIndex = 0; staffGroupIndex < staffGroups.length; staffGroupIndex++) {
+      if (printBranch !== activeBranchKey) throw new Error("Şube değişti; kalan fişler durduruldu");
       const staffGroup = staffGroups[staffGroupIndex];
       
       console.log(`\n📋 Personel Grubu ${staffGroupIndex + 1}/${staffGroups.length}: "${staffGroup.staffName || 'Kasa'}" (${staffGroup.staffDate} ${staffGroup.staffTime})`);
@@ -9127,7 +9164,7 @@ async function printAdisyonByCategory(items, adisyonData) {
         let printerName, printerType;
         
         categoryItems.forEach(item => {
-          const product = db.products.find(p => String(p.id) === String(item.id));
+          const product = resolveProductForPrintItem(item);
           const extraPrinters = product?.extraPrinters || [];
           
           const printersForThisItem = [];
@@ -9143,6 +9180,7 @@ async function printAdisyonByCategory(items, adisyonData) {
           
           if (printersForThisItem.length === 0) {
             console.warn(`   ⚠️ Item "${item.name}" (ID: ${item.id}) için yazıcı ataması yok, atlanıyor`);
+            skippedItems++;
             return;
           }
           
@@ -9210,13 +9248,19 @@ async function printAdisyonByCategory(items, adisyonData) {
             return { success: false, error: err?.message };
           });
       });
-      await Promise.all(printPromises);
+      results.push(...await Promise.all(printPromises));
     }
     
     console.log(`\n=== KATEGORİ BAZLI ADİSYON YAZDIRMA TAMAMLANDI ===`);
+    const failed = results.filter((result) => !result?.success);
+    const errors = failed.map((result) => [result?.printerName, result?.error || 'Yazdırılamadı'].filter(Boolean).join(': '));
+    if (skippedItems) errors.push(`${skippedItems} ürün için kategori yazıcısı atanmamış`);
+    if (!results.length && !errors.length) errors.push('Yazdırılacak ürün veya kategori yazıcısı yok');
+    return { success: errors.length === 0, printed: results.length - failed.length, error: errors.join('; ') || null };
   } catch (error) {
     console.error('\n❌ KATEGORİ BAZLI ADİSYON YAZDIRMA HATASI:', error);
     // Hata durumunda kasa yazıcısına yazdırma yapma (sadece kategori bazlı yazıcılara yazdır)
+    return { success: false, error: error?.message || "Kategori fişleri yazdırılamadı" };
   }
 }
 
@@ -17973,9 +18017,10 @@ async function printPreloadedJob(printJobId) {
   closePreloadedWindows(job);
   const receipts = job.receipts || [];
   console.log(`[printPreloadedJob] ${receipts.length} yazıcı için yazdırma başlıyor`);
-  await Promise.all(receipts.map(({ printerName, html }) =>
-    enqueueHtmlPrint(printerName, html).catch(err => console.error(`[printPreloadedJob] ${printerName}:`, err?.message || err))
-  ));
+  if (!receipts.length) throw new Error('Hazır fişte yazıcı bulunamadı');
+  const results = await Promise.allSettled(receipts.map(({ printerName, html }) => enqueueHtmlPrint(printerName, html)));
+  const failures = results.flatMap((result, i) => result.status === 'rejected' ? [`${receipts[i].printerName}: ${result.reason?.message || result.reason}`] : []);
+  if (failures.length) throw new Error(failures.join('; '));
   return true;
 }
 // ─────────────────────────────────────────────────────────────────────────────

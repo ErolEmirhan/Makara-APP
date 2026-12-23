@@ -107,7 +107,6 @@ function App() {
   const suriciNameResolverRef = useRef(null);
   const catalogSyncHideTimerRef = useRef(null);
   const searchInputRef = useRef(null);
-  const preparedReceiptsRef = useRef({}); // Sepetteyken hazırlanan fişler (metin)
   const preparedPrintJobIdRef = useRef(null); // Sepetteyken hazırlanan fiş job id — Adisyon Yazdır / Masaya Kaydet anında yazdırılır
   const [supportNoticeOpen, setSupportNoticeOpen] = useState(false);
   const supportNoticeOpenedRef = useRef(false);
@@ -179,6 +178,7 @@ function App() {
     return 'Makara Havzan Satış Sistemi';
   }, [activeBranch, selectedBranchKey]);
   const isSuriciBranch = (activeBranch?.key || selectedBranchKey) === 'makarasur';
+  const isBosnaBranch = (activeBranch?.key || selectedBranchKey) === 'bosna';
   // Bosna, Havzan ile aynı menü ve kasa deneyimini kullanır (görselli ürünler, baklava kilo satışı)
   const isHavzanBranch = Boolean(isBranchReady && (activeBranch?.key === 'makara' || activeBranch?.key === 'bosna'));
   const isSultanBranch = useMemo(
@@ -490,11 +490,7 @@ function App() {
   }, [isBranchReady, searchQuery, allProducts.length]);
 
   // Arama sorgusuna göre ürünleri filtrele
-  const filteredProducts = useMemo(() => {
-    if (!searchQuery.trim()) {
-      return products;
-    }
-    const query = searchQuery.trim().toLocaleLowerCase('tr-TR');
+  const searchIndex = useMemo(() => {
     const sultan = activeBranch?.key === 'sultansomati';
     const yanExtras = sultan
       ? []
@@ -511,14 +507,16 @@ function App() {
       const id = p?.id;
       if (id === undefined || id === null || seen.has(id)) continue;
       seen.add(id);
-      pool.push(p);
+      pool.push({ product: p, normalizedName: String(p?.name ?? '').toLocaleLowerCase('tr-TR') });
     }
-    return pool.filter((product) =>
-      String(product?.name ?? '')
-        .toLocaleLowerCase('tr-TR')
-        .includes(query)
-    );
-  }, [products, allProducts, searchQuery, yanUrunler, activeBranch?.key]);
+    return pool;
+  }, [allProducts, yanUrunler, activeBranch?.key]);
+
+  const filteredProducts = useMemo(() => {
+    const query = searchQuery.trim().toLocaleLowerCase('tr-TR');
+    if (!query) return products;
+    return searchIndex.filter(entry => entry.normalizedName.includes(query)).map(entry => entry.product);
+  }, [products, searchIndex, searchQuery]);
 
   const refreshProducts = async () => {
     const cats = await window.electronAPI.getCategories();
@@ -647,7 +645,7 @@ function App() {
     }
 
     const jobId = preparedPrintJobIdRef.current;
-    if (jobId && window.electronAPI.printAdisyonByJobId) {
+    if (!isBosnaBranch && jobId && window.electronAPI.printAdisyonByJobId) {
       try {
         setPrintToast({ status: 'printing', message: 'Adisyon yazdırılıyor...' });
         const result = await window.electronAPI.printAdisyonByJobId(jobId);
@@ -694,9 +692,8 @@ function App() {
 
   // Sepetteyken fişi arka planda hazırla (Adisyon Yazdır / Masaya Kaydet anında anında yazdırılır)
   useEffect(() => {
-    if (cart.length === 0 || !selectedTable) {
+    if (isBosnaBranch || cart.length === 0 || !selectedTable) {
       preparedPrintJobIdRef.current = null;
-      preparedReceiptsRef.current = {};
       return;
     }
     const now = new Date();
@@ -722,12 +719,7 @@ function App() {
         preparedPrintJobIdRef.current = printJobId || null;
       }).catch(() => { preparedPrintJobIdRef.current = null; });
     }
-    if (window.electronAPI?.prepareAdisyonReceipts) {
-      window.electronAPI.prepareAdisyonReceipts(adisyonData).then((receipts) => {
-        preparedReceiptsRef.current = receipts || {};
-      }).catch(() => { preparedReceiptsRef.current = {}; });
-    }
-  }, [cart, selectedTable, orderNote]);
+  }, [cart, selectedTable, orderNote, isBosnaBranch]);
 
   const completeTableOrder = async () => {
     if (cart.length === 0 || !selectedTable) return;
@@ -789,8 +781,8 @@ function App() {
         } else {
           console.log('✨ Yeni sipariş oluşturuldu:', result.orderId);
         }
-        // Suriçi şubesi: masaya kaydeder etmez kategori bazlı adisyonu otomatik yazdır
-        if (isSuriciBranch && window.electronAPI?.printAdisyon) {
+        // Bosna: masaya kaydedince sadece yeni ürünleri kategori yazıcısına gönder. Suriçi mevcut davranışını korur.
+        if ((isBosnaBranch || isSuriciBranch) && window.electronAPI?.printAdisyon) {
           const now = new Date();
           const currentDate = now.toLocaleDateString('tr-TR');
           const currentTime = now.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -807,7 +799,7 @@ function App() {
             orderNote: orderNote || null,
             sale_date: currentDate,
             sale_time: currentTime,
-            cashierOnly: true
+            cashierOnly: !isBosnaBranch
           };
           setPrintToast({ status: 'printing', message: 'Kategori fişleri yazdırılıyor...' });
           window.electronAPI.printAdisyon(adisyonData)
@@ -819,7 +811,7 @@ function App() {
               }
             })
             .catch((printError) => {
-              console.error('Suriçi otomatik adisyon yazdırma hatası:', printError);
+              console.error('Otomatik adisyon yazdırma hatası:', printError);
               setPrintToast({ status: 'error', message: 'Kategori fişleri yazdırılamadı' });
             });
         }

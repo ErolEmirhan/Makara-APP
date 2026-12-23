@@ -102,6 +102,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Print API
   printReceipt: (receiptData) => ipcRenderer.invoke('print-receipt', receiptData),
   printAdisyon: (adisyonData) => ipcRenderer.invoke('print-adisyon', adisyonData),
+  reprintTableOrders: (orderId) => ipcRenderer.invoke('reprint-table-orders', orderId),
   /** Spotify (Premium) bağlantısı: telefondan şarkı arama / çalma için */
   spotifyStatus: () => ipcRenderer.invoke('spotify-status'),
   spotifyConnect: () => ipcRenderer.invoke('spotify-connect'),

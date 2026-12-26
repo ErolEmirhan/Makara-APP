@@ -1,5 +1,6 @@
 const { app, BrowserWindow, ipcMain, Menu, dialog, webContents, net, shell } = require('electron');
 const crypto = require('crypto');
+const { createCategoryNoteJob, appendReceiptFeed, appendRawReceiptFeed } = require('./bosna-category-note');
 
 // ── Tek kopya + takılı kopya kurtarma ───────────────────────────────────────
 // Kasa zaten açıksa ikinci açılış yeni sunucu başlatmaz; açık olan pencereyi öne getirir.
@@ -7162,13 +7163,15 @@ function prewarmPrintWindow() {
  */
 function enqueueHtmlPrint(printerName, html, options = {}) {
   const lane = getPrintLane(printerName);
-  const run = () => printHtmlNow(lane, printerName, html, options);
+  const receiptHtml = appendReceiptFeed(html, activeBranchKey);
+  const run = () => printHtmlNow(lane, printerName, receiptHtml, options);
   const job = lane.queue.then(run, run);
   lane.queue = job.then(() => {}, () => {});
   return job;
 }
 
 async function printHtmlNow(lane, printerName, html, options = {}) {
+  if (options.requireBranch && activeBranchKey !== options.requireBranch) throw new Error('Şube değişti; fiş yazdırılmadı');
   const win = getLaneWindow(lane);
   await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
   let scrollHeight = 400;
@@ -7218,6 +7221,7 @@ async function printHtmlNow(lane, printerName, html, options = {}) {
   };
   if (deviceName) printOptions.deviceName = deviceName;
   if (options.startTogether) await options.startTogether(printerName);
+  if (options.requireBranch && activeBranchKey !== options.requireBranch) throw new Error('Şube değişti; fiş yazdırılmadı');
   try {
     console.log(`[print-dispatch] ${deviceName || 'Varsayılan'} ${Date.now()}`);
     await printOnce(printOptions);
@@ -7237,7 +7241,7 @@ async function printRawToPrinter(printerName, text) {
   const targetName = resolvePrinterDeviceName(printerName);
   const tmpDir = os.tmpdir();
   const tmpFile = path.join(tmpDir, 'makara-print-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '.txt');
-  fs.writeFileSync(tmpFile, text, { encoding: 'utf8' });
+  fs.writeFileSync(tmpFile, appendRawReceiptFeed(text, activeBranchKey), { encoding: 'utf8' });
   const cleanup = () => { try { fs.unlinkSync(tmpFile); } catch (_) {} try { if (ps1Path) fs.unlinkSync(ps1Path); } catch (_) {} };
   const ps1Path = tmpFile + '.ps1';
   const ps1Content = targetName
@@ -21195,6 +21199,9 @@ async function handleFirestoreMobileOrder(docSnap) {
     }
 
     if (isAction) {
+      if (String(data.type || data.action || data.actionType).trim() === 'print_category_note' && claim !== 'claimed') {
+        throw new Error('Not için kasa kilidi alınamadı; yazdırılmadı.');
+      }
       const result = await processMobileActionPayload(data);
 
       if (result?.requiresReason) {
@@ -21324,7 +21331,7 @@ async function processPendingMobileOrdersOnStartup() {
 
 // ── PWA müdür/şef işlemleri (Firestore mobile_orders kuyruğu → yerel işlem) ──
 const mobileActionsProcessing = new Set();
-const MOBILE_ACTION_TYPES = new Set(['cancel_item', 'transfer_table', 'transfer_items', 'merge_table', 'print_adisyon', 'print_all_adisyons', 'music_control', 'close_table']);
+const MOBILE_ACTION_TYPES = new Set(['cancel_item', 'transfer_table', 'transfer_items', 'merge_table', 'print_adisyon', 'print_all_adisyons', 'music_control', 'close_table', 'print_category_note']);
 
 function isMobileQueueAction(data) {
   if (!data) return false;
@@ -21868,6 +21875,27 @@ function buildCashierAdisyonDataForOrder(order) {
 async function processMobileActionPayload(data) {
   const actionType = String(data?.type || data?.action || data?.actionType || '').trim();
   switch (actionType) {
+    case 'print_category_note': {
+      if (activeBranchKey !== 'bosna' || data.branchKey !== 'bosna') {
+        throw new Error('Not gönderme yalnızca Bosna şubesinde kullanılabilir.');
+      }
+      if (data.staffId == null || String(data.staffId).trim() === '' || !firestore || !firebaseDoc) {
+        throw new Error('Personel doğrulanamadı.');
+      }
+      const sourceDb = firestore;
+      // İstekteki rol/ad bilgisine güvenme: Bosna'nın güncel personel kaydını kontrol et.
+      const staffRef = firebaseDoc(sourceDb, 'staff', String(data.staffId));
+      const snap = await withFirestoreTimeout(firebaseFirestoreModule.getDocFromServer(staffRef));
+      if (sourceDb !== firestore || activeBranchKey !== 'bosna') throw new Error('Şube değişti; not yazdırılmadı.');
+      const staff = snap.exists() ? snap.data() : null;
+      const job = createCategoryNoteJob({
+        activeBranchKey, data, staff, categories: db.categories, printerAssignments: db.printerAssignments
+      });
+      // Kategori ataması yoksa veya yazıcı çevrimdışıysa varsayılan kasaya ASLA yönlendirme.
+      const printed = await enqueueHtmlPrint(job.printerName, job.html, { requireBranch: 'bosna' });
+      if (!printed) throw new Error('Not yazdırılamadı.');
+      return { success: true, categoryName: job.categoryName };
+    }
     case 'cancel_item': {
       const result = await cancelTableOrderItemInternal(
         data.itemId,
@@ -22057,6 +22085,9 @@ async function handleFirestoreMobileAction(docSnap) {
       return;
     }
 
+    if (String(data.type || data.action || data.actionType).trim() === 'print_category_note' && claim !== 'claimed') {
+      throw new Error('Not için kasa kilidi alınamadı; yazdırılmadı.');
+    }
     const result = await processMobileActionPayload(data);
 
     if (result?.requiresReason) {

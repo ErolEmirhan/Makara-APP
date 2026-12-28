@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain, Menu, dialog, webContents, net, shell } = require('electron');
 const crypto = require('crypto');
 const { createCategoryNoteJob, appendReceiptFeed, appendRawReceiptFeed } = require('./bosna-category-note');
+const { createCategoryImageJob } = require('./bosna-category-image');
 
 // ── Tek kopya + takılı kopya kurtarma ───────────────────────────────────────
 // Kasa zaten açıksa ikinci açılış yeni sunucu başlatmaz; açık olan pencereyi öne getirir.
@@ -21089,7 +21090,7 @@ async function processMobileOrderPayload(payload, prepared = null) {
   return { orderId, isNewOrder, totalAmount: finalTotalAmount };
 }
 
-async function markMobileActionProcessed(ref, result) {
+async function markMobileActionProcessed(ref, result, cleanup = {}) {
   const processedAt = new Date().toISOString();
   let safe = null;
   try {
@@ -21103,6 +21104,7 @@ async function markMobileActionProcessed(ref, result) {
       result: safe,
       error: null,
       processedAt,
+      ...cleanup,
     });
   } catch (err) {
     console.error('PWA işlem sonucu yazılamadı, durum yine de tamamlandı:', err.message || err);
@@ -21110,8 +21112,18 @@ async function markMobileActionProcessed(ref, result) {
       status: 'processed',
       error: null,
       processedAt,
+      ...cleanup,
     });
   }
+}
+
+// Remove the packed sketch once a terminal outcome has been recorded.
+function mobileCategoryImageCleanup(data) {
+  return String(data?.type || data?.action || data?.actionType || '').trim() === 'print_category_image' ? { raster: null } : {};
+}
+
+function mobileCategoryPrintNeedsClaim(data) {
+  return ['print_category_note', 'print_category_image'].includes(String(data?.type || data?.action || data?.actionType || '').trim());
 }
 
 async function handleFirestoreMobileOrder(docSnap) {
@@ -21125,7 +21137,7 @@ async function handleFirestoreMobileOrder(docSnap) {
     if (tablesFirestore && tablesFirebaseDoc && firebaseUpdateDoc) {
       mobileOrdersProcessing.add(docId);
       const ref = tablesFirebaseDoc(tablesFirestore, 'mobile_orders', docId);
-      updateQueueDocBestEffort(ref, { status: 'processed', processedAt: new Date().toISOString() }, docId)
+      updateQueueDocBestEffort(ref, { status: 'processed', processedAt: new Date().toISOString(), ...mobileCategoryImageCleanup(data) }, docId)
         .finally(() => mobileOrdersProcessing.delete(docId));
     }
     return;
@@ -21143,6 +21155,7 @@ async function handleFirestoreMobileOrder(docSnap) {
         status: 'failed',
         error: 'Zaman aşımı: kasa siparişi zamanında alamadı, otomatik işlenmedi',
         failedAt: new Date().toISOString(),
+          ...mobileCategoryImageCleanup(data),
       }, docId).finally(() => mobileOrdersProcessing.delete(docId));
     }
     return;
@@ -21156,6 +21169,7 @@ async function handleFirestoreMobileOrder(docSnap) {
           status: 'failed',
           error: `Şube uyuşmazlığı: masaüstü "${activeBranchKey}", istek "${data.branchKey}"`,
           failedAt: new Date().toISOString(),
+          ...mobileCategoryImageCleanup(data),
         });
       }
     } catch (_) {}
@@ -21199,8 +21213,8 @@ async function handleFirestoreMobileOrder(docSnap) {
     }
 
     if (isAction) {
-      if (String(data.type || data.action || data.actionType).trim() === 'print_category_note' && claim !== 'claimed') {
-        throw new Error('Not için kasa kilidi alınamadı; yazdırılmadı.');
+      if (mobileCategoryPrintNeedsClaim(data) && claim !== 'claimed') {
+        throw new Error('Yazdırma için kasa kilidi alınamadı; yazdırılmadı.');
       }
       const result = await processMobileActionPayload(data);
 
@@ -21210,13 +21224,14 @@ async function handleFirestoreMobileOrder(docSnap) {
           requiresReason: true,
           error: result.message || 'İptal açıklaması gerekli',
           failedAt: new Date().toISOString(),
+          ...mobileCategoryImageCleanup(data),
         }, docId);
         console.warn(`⚠️ PWA işlem açıklama bekliyor: ${docId}`);
         return;
       }
 
       markPwaDocDoneLocally(docId);
-      await Promise.race([markMobileActionProcessed(ref, result).catch(() => {}), sleep(4000)]);
+      await Promise.race([markMobileActionProcessed(ref, result, mobileCategoryImageCleanup(data)).catch(() => {}), sleep(4000)]);
       console.log(`✅ PWA işlem tamamlandı: ${docId} (${data.type})`);
     } else {
       const printedWithClaim = (early === 'claimed' || early === 'error') && plan;
@@ -21238,6 +21253,7 @@ async function handleFirestoreMobileOrder(docSnap) {
           status: 'failed',
           error: err.message || String(err),
           failedAt: new Date().toISOString(),
+          ...mobileCategoryImageCleanup(data),
         }, docId);
       }
     } catch (_) {}
@@ -21331,7 +21347,7 @@ async function processPendingMobileOrdersOnStartup() {
 
 // ── PWA müdür/şef işlemleri (Firestore mobile_orders kuyruğu → yerel işlem) ──
 const mobileActionsProcessing = new Set();
-const MOBILE_ACTION_TYPES = new Set(['cancel_item', 'transfer_table', 'transfer_items', 'merge_table', 'print_adisyon', 'print_all_adisyons', 'music_control', 'close_table', 'print_category_note']);
+const MOBILE_ACTION_TYPES = new Set(['cancel_item', 'transfer_table', 'transfer_items', 'merge_table', 'print_adisyon', 'print_all_adisyons', 'music_control', 'close_table', 'print_category_note', 'print_category_image']);
 
 function isMobileQueueAction(data) {
   if (!data) return false;
@@ -21875,9 +21891,11 @@ function buildCashierAdisyonDataForOrder(order) {
 async function processMobileActionPayload(data) {
   const actionType = String(data?.type || data?.action || data?.actionType || '').trim();
   switch (actionType) {
-    case 'print_category_note': {
+    case 'print_category_note':
+    case 'print_category_image': {
+      const isImage = actionType === 'print_category_image';
       if (activeBranchKey !== 'bosna' || data.branchKey !== 'bosna') {
-        throw new Error('Not gönderme yalnızca Bosna şubesinde kullanılabilir.');
+        throw new Error('Bu yazdırma işlemi yalnızca Bosna şubesinde kullanılabilir.');
       }
       if (data.staffId == null || String(data.staffId).trim() === '' || !firestore || !firebaseDoc) {
         throw new Error('Personel doğrulanamadı.');
@@ -21886,14 +21904,15 @@ async function processMobileActionPayload(data) {
       // İstekteki rol/ad bilgisine güvenme: Bosna'nın güncel personel kaydını kontrol et.
       const staffRef = firebaseDoc(sourceDb, 'staff', String(data.staffId));
       const snap = await withFirestoreTimeout(firebaseFirestoreModule.getDocFromServer(staffRef));
-      if (sourceDb !== firestore || activeBranchKey !== 'bosna') throw new Error('Şube değişti; not yazdırılmadı.');
+      if (sourceDb !== firestore || activeBranchKey !== 'bosna') throw new Error('Şube değişti; yazdırılmadı.');
       const staff = snap.exists() ? snap.data() : null;
-      const job = createCategoryNoteJob({
+      const createJob = isImage ? createCategoryImageJob : createCategoryNoteJob;
+      const job = createJob({
         activeBranchKey, data, staff, categories: db.categories, printerAssignments: db.printerAssignments
       });
       // Kategori ataması yoksa veya yazıcı çevrimdışıysa varsayılan kasaya ASLA yönlendirme.
       const printed = await enqueueHtmlPrint(job.printerName, job.html, { requireBranch: 'bosna' });
-      if (!printed) throw new Error('Not yazdırılamadı.');
+      if (!printed) throw new Error(isImage ? 'Görsel yazdırılamadı.' : 'Not yazdırılamadı.');
       return { success: true, categoryName: job.categoryName };
     }
     case 'cancel_item': {
@@ -22066,6 +22085,7 @@ async function handleFirestoreMobileAction(docSnap) {
           status: 'failed',
           error: `Şube uyuşmazlığı: masaüstü "${activeBranchKey}", istek "${data.branchKey}"`,
           failedAt: new Date().toISOString(),
+          ...mobileCategoryImageCleanup(data),
         });
       }
     } catch (_) {}
@@ -22085,8 +22105,8 @@ async function handleFirestoreMobileAction(docSnap) {
       return;
     }
 
-    if (String(data.type || data.action || data.actionType).trim() === 'print_category_note' && claim !== 'claimed') {
-      throw new Error('Not için kasa kilidi alınamadı; yazdırılmadı.');
+    if (mobileCategoryPrintNeedsClaim(data) && claim !== 'claimed') {
+      throw new Error('Yazdırma için kasa kilidi alınamadı; yazdırılmadı.');
     }
     const result = await processMobileActionPayload(data);
 
@@ -22096,6 +22116,7 @@ async function handleFirestoreMobileAction(docSnap) {
         requiresReason: true,
         error: result.message || 'İptal açıklaması gerekli',
         failedAt: new Date().toISOString(),
+          ...mobileCategoryImageCleanup(data),
       }, docId);
       console.warn(`⚠️ PWA işlem açıklama bekliyor: ${docId}`);
       return;
@@ -22106,6 +22127,7 @@ async function handleFirestoreMobileAction(docSnap) {
       status: 'processed',
       result: result || null,
       processedAt: new Date().toISOString(),
+      ...mobileCategoryImageCleanup(data),
     }, docId);
     console.log(`✅ PWA işlem tamamlandı: ${docId} (${data.type})`);
   } catch (err) {
@@ -22117,6 +22139,7 @@ async function handleFirestoreMobileAction(docSnap) {
           status: 'failed',
           error: err.message || String(err),
           failedAt: new Date().toISOString(),
+          ...mobileCategoryImageCleanup(data),
         }, docId);
       }
     } catch (_) {}

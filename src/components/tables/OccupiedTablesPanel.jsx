@@ -9,6 +9,7 @@ const OccupiedTablesPanel = ({
   onTableClick,
   title = 'Dolu masalar',
   centered = false,
+  reservationFor,
 }) => {
   const totalCount = groups.reduce((sum, g) => sum + (g.items?.length || 0), 0);
 
@@ -64,6 +65,7 @@ const OccupiedTablesPanel = ({
                       key={table.id}
                       table={table}
                       order={order}
+                      reservation={reservationFor?.(table.id)}
                       variant={centered ? 'compact' : (group.variant || 'default')}
                       showPackageIcon={centered ? false : group.showPackageIcon}
                       onClick={() => onTableClick(table)}

@@ -9,6 +9,7 @@ const TableGridCard = ({
   onClick,
   variant = 'default',
   showPackageIcon = false,
+  reservation,
 }) => {
   const isOccupied = Boolean(order);
   const displayName = order?.table_name || order?.tableName || table.name;
@@ -42,10 +43,10 @@ const TableGridCard = ({
       type="button"
       onClick={onClick}
       className={`${baseBtn} ${sizeClasses[variant] || sizeClasses.default} ${
-        isOccupied ? occupiedClasses : emptyClasses
+        reservation ? 'border-amber-500 bg-yellow-200 text-amber-950 shadow-md ring-1 ring-amber-400' : isOccupied ? occupiedClasses : emptyClasses
       }`}
       aria-label={
-        isOccupied
+        reservation ? `${displayName}, rezerve, saat ${reservation.time}, ${reservation.people} kişi` : isOccupied
           ? `${displayName}, dolu${totalAmount != null ? `, ${totalAmount.toFixed(2)} TL` : ''}`
           : `${table.name || `Masa ${table.number}`}, boş`
       }
@@ -82,7 +83,7 @@ const TableGridCard = ({
           <span
             className={`font-black tabular-nums leading-none tracking-tight ${
               numberSize[variant] || numberSize.default
-            } ${isOccupied ? 'text-white' : 'text-slate-900'}`}
+            } ${reservation ? 'text-amber-950' : isOccupied ? 'text-white' : 'text-slate-900'}`}
           >
             {table.number}
           </span>
@@ -100,14 +101,15 @@ const TableGridCard = ({
         </span>
       )}
 
+      {reservation && <span className="mt-0.5 text-[10px] font-bold text-amber-950">{reservation.time} · {reservation.people} kişi</span>}
       <span
         className={`mt-1.5 text-[9px] md:text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md shrink-0 ${
-          isOccupied
+          reservation ? 'bg-amber-500 text-amber-950 border border-amber-600' : isOccupied
             ? 'bg-pink-900/25 text-pink-50 border border-pink-300/25 theme-sultan:bg-emerald-950/35 theme-sultan:text-emerald-50 theme-sultan:border-emerald-400/20'
             : 'bg-slate-100 text-slate-500 border border-slate-200/80'
         }`}
       >
-        {isOccupied ? 'Dolu' : 'Boş'}
+        {reservation ? (isOccupied ? 'Rezerve · Dolu' : 'Rezerve') : isOccupied ? 'Dolu' : 'Boş'}
       </span>
     </button>
   );
@@ -118,6 +120,8 @@ function tableGridCardPropsAreEqual(prev, next) {
     prev.table?.id === next.table?.id &&
     prev.variant === next.variant &&
     prev.showPackageIcon === next.showPackageIcon &&
+    prev.reservation?.id === next.reservation?.id &&
+    prev.reservation?.updatedAt === next.reservation?.updatedAt &&
     prev.order?.id === next.order?.id &&
     prev.order?.total_amount === next.order?.total_amount &&
     prev.order?.status === next.order?.status

@@ -11,6 +11,7 @@ import TableMergeModal from './TableMergeModal';
 import OnlineOrderModal from './OnlineOrderModal';
 import OnlineProductManagementModal from './OnlineProductManagementModal';
 import ReservationsModal from './ReservationsModal';
+import BosnaReservations from './BosnaReservations';
 import Toast from './Toast';
 import Spinner from './Spinner';
 import orderSound from '../sound/order.mp3';
@@ -33,7 +34,7 @@ import {
 } from './tables/TablesFloorChrome';
 import OccupiedTablesPanel from './tables/OccupiedTablesPanel';
 
-const TablePanel = ({ onSelectTable, branchKey, refreshTrigger, autoOpenOrderId, autoOpenTableId, onAutoOpenConsumed, onShowReceipt }) => {
+const TablePanel = ({ onSelectTable, branchKey, refreshTrigger, autoOpenOrderId, autoOpenTableId, onAutoOpenConsumed, onShowReceipt, bosnaSchedule, reservationActor }) => {
   const [selectedType, setSelectedType] = useState('inside'); // 'inside', 'outside', or 'online'
   const [tableOrders, setTableOrders] = useState([]);
   const [selectedOrder, setSelectedOrder] = useState(null);
@@ -51,6 +52,8 @@ const TablePanel = ({ onSelectTable, branchKey, refreshTrigger, autoOpenOrderId,
   /** Gün sonu adisyonları yazdırılıyor mu (ortak BulkAdisyonHost) */
   const bulkAdisyon = useBulkAdisyonBusy();
   const [showReservationsModal, setShowReservationsModal] = useState(false);
+  const [showBosnaReservations, setShowBosnaReservations] = useState(false);
+  const isBosnaReservations = branchKey === 'bosna';
   const [showSuccessToast, setShowSuccessToast] = useState(false);
   const [toast, setToast] = useState({ message: '', type: 'info', show: false });
   
@@ -1676,6 +1679,11 @@ const TablePanel = ({ onSelectTable, branchKey, refreshTrigger, autoOpenOrderId,
   return (
     <div className="mb-4 max-w-[1600px] mx-auto">
       <div className="mx-auto mb-6 flex w-fit max-w-full flex-wrap items-center justify-center rounded-full bg-white p-1.5 shadow-[0_10px_30px_-16px_rgba(15,23,42,0.35)] ring-1 ring-slate-200/80">
+          {isBosnaReservations && (
+            <button type="button" onClick={() => setShowBosnaReservations(true)} className="rounded-full px-4 py-2.5 font-bold text-sm bg-amber-100 text-amber-900 hover:bg-amber-200 mr-2">
+              Rezervasyonlar / Rezervasyon yap
+            </button>
+          )}
           {isSultanBranch && (
             <>
             <button
@@ -2329,6 +2337,7 @@ const TablePanel = ({ onSelectTable, branchKey, refreshTrigger, autoOpenOrderId,
               <OccupiedTablesPanel
                 groups={occupiedTableGroups}
                 onTableClick={handleTableClick}
+                reservationFor={isBosnaReservations ? bosnaSchedule?.active : undefined}
                 title="Dolu masalar"
                 centered
               />
@@ -2350,6 +2359,7 @@ const TablePanel = ({ onSelectTable, branchKey, refreshTrigger, autoOpenOrderId,
                       <TableGridCard
                         key={table.id}
                         table={table}
+                        reservation={isBosnaReservations ? bosnaSchedule?.active(table.id) : null}
                         order={getTableOrder(table.id)}
                         variant="compact"
                         onClick={() => handleTableClick(table)}
@@ -2376,6 +2386,7 @@ const TablePanel = ({ onSelectTable, branchKey, refreshTrigger, autoOpenOrderId,
                           <TableGridCard
                             key={table.id}
                             table={table}
+                            reservation={isBosnaReservations ? bosnaSchedule?.active(table.id) : null}
                             order={getTableOrder(table.id)}
                             variant="compact"
                             onClick={() => handleTableClick(table)}
@@ -2520,6 +2531,12 @@ const TablePanel = ({ onSelectTable, branchKey, refreshTrigger, autoOpenOrderId,
         />
       )}
 
+      {isBosnaReservations && showBosnaReservations && bosnaSchedule && (
+        <BosnaReservations schedule={bosnaSchedule}
+          tables={[...insideTables, ...outsideTables].map(t => ({...t, hasOrder: !!getTableOrder(t.id)}))}
+          canManage onClose={() => setShowBosnaReservations(false)}
+          save={command => bosnaSchedule.save(command, [...insideTables, ...outsideTables], String(reservationActor || 'Kasa'))} />
+      )}
       {/* Rezervasyonlar Modal */}
       {showReservationsModal && (
         <ReservationsModal

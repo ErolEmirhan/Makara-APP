@@ -27,6 +27,8 @@ import BulkAdisyonHost from './components/BulkAdisyonHost';
 import { takeHotResume } from './utils/hotResume';
 import { getOnlineFirebaseConfig, onlineAppName } from './constants/branchFirebase';
 import SettingsModal from './components/SettingsModal';
+import { useBosnaReservations } from './utils/useBosnaReservations';
+import { activeReservation, reservationWarning, reservationKey } from './utils/bosnaReservations';
 
 const BRANCH_ONBOARDING_KEY = 'makara_pos_branch_onboarded';
 /** Arayüz güncellemesiyle yenilendiyse kaldığı yer (sayfa başına bir kez okunur) */
@@ -179,6 +181,26 @@ function App() {
   }, [activeBranch, selectedBranchKey]);
   const isSuriciBranch = (activeBranch?.key || selectedBranchKey) === 'makarasur';
   const isBosnaBranch = (activeBranch?.key || selectedBranchKey) === 'bosna';
+  const reservationDb = useMemo(() => {
+    if (!isBosnaBranch || !isBranchReady) return null;
+    const name = onlineAppName('bosnaReservations', 'bosna');
+    let app;
+    try { app = getApp(name); } catch { app = initializeApp(getOnlineFirebaseConfig('bosna'), name); }
+    return getFirestore(app);
+  }, [isBosnaBranch, isBranchReady]);
+  const bosnaSchedule = useBosnaReservations(reservationDb, isBosnaBranch && isBranchReady);
+  const reservationRowsRef = useRef([]);
+  reservationRowsRef.current = bosnaSchedule.rows;
+  const confirmedReservationRef = useRef(null);
+  const confirmReservedOrder = (tableId, reuse = false) => {
+    const r = activeReservation(reservationRowsRef.current, tableId);
+    if (!r) { confirmedReservationRef.current = null; return true; }
+    const key = reservationKey(r);
+    if (reuse && confirmedReservationRef.current === key) return true;
+    if (!window.confirm(reservationWarning(r))) return false;
+    confirmedReservationRef.current = key;
+    return true;
+  };
   // Bosna, Havzan ile aynı menü ve kasa deneyimini kullanır (görselli ürünler, baklava kilo satışı)
   const isHavzanBranch = Boolean(isBranchReady && (activeBranch?.key === 'makara' || activeBranch?.key === 'bosna'));
   const isSultanBranch = useMemo(
@@ -626,6 +648,7 @@ function App() {
   }, []);
 
   const handleTableSelect = (table) => {
+    if (!confirmReservedOrder(table.id)) return;
     setSelectedTable(table);
     setCurrentView('pos'); // Masa seçildiğinde pos view'a geç
     // İlk kategoriyi yükle
@@ -723,6 +746,7 @@ function App() {
 
   const completeTableOrder = async () => {
     if (cart.length === 0 || !selectedTable) return;
+    if (!confirmReservedOrder(selectedTable.id, true)) return;
     
     if (!window.electronAPI || !window.electronAPI.createTableOrder) {
       console.error('createTableOrder API mevcut değil. Lütfen uygulamayı yeniden başlatın.');
@@ -1426,6 +1450,8 @@ function App() {
           <TablePanel 
             key={`tables-${activeBranch?.key || selectedBranchKey || 'makara'}`}
             onSelectTable={handleTableSelect}
+            bosnaSchedule={bosnaSchedule}
+            reservationActor={userType || 'Kasa'}
             branchKey={activeBranch?.key || selectedBranchKey}
             refreshTrigger={tableRefreshTrigger}
             autoOpenOrderId={autoOpenOrderId}

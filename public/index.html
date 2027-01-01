@@ -8363,11 +8363,164 @@
       setBottomNavActive('home');
     }
 
+    // Fiyat aktarımı, sadece patronun açıkça seçtiği Havzan -> Bosna/Suriçi yönünde çalışır.
+    // Kaynak ve hedef, mevcut ürün yönetimi ekranının başarıyla yüklediği katalogdur.
+    let priceSyncSource = null;
+    let priceSyncLoadedBranch = null;
+    let priceSyncLoadedRows = [];
+    let priceSyncBusy = false;
+    const priceSyncMessages = {};
+
+    function priceSyncNormalizeName(value) {
+      return String(value || '').normalize('NFC').toLocaleLowerCase('tr-TR')
+        .replace(/\(\s*çilek[\s–-]*muz\s+içerir\s*\)/gu, '')
+        .replace(/\[/g, '(').replace(/\]/g, ')')
+        .replace(/\s+/gu, ' ').trim();
+    }
+
+    const priceSyncAliases = {
+      'ballı medovic': 'ballı sütlü medovik pasta',
+      'budapeşte': 'budapeşte pasta',
+      'böğürtlen fransız pasta': 'böğürtlen fransız pastası',
+      'mix profitorol': 'mix profiterol',
+      'belçika çikolatası 1 pot': 'pot belçika çikolatası',
+      'yılbaşı ağaç pasta': 'çam ağacı',
+      'yılbaşı pastası': 'çam ağacı',
+    };
+
+    function priceSyncMatch(source, target) {
+      const key = priceSyncNormalizeName(target.name);
+      if (!key) return null;
+      let matches = source.filter(row => priceSyncNormalizeName(row.name) === key);
+      // An alias may only be used with an independently matching stable POS/document ID.
+      // Never infer a different flavour, portion, or hot/cold variant from a similar name.
+      if (!matches.length && priceSyncAliases[key]) {
+        matches = source.filter(row =>
+          priceSyncNormalizeName(row.name) === priceSyncAliases[key] &&
+          (String(row.docId) === String(target.docId) ||
+           (row.id != null && target.id != null && String(row.id) === String(target.id)))
+        );
+      }
+      const prices = new Set(matches.map(row => row.price));
+      if (prices.size === 1 && matches.length && Number.isFinite(matches[0].price) && matches[0].price >= 0) {
+        return matches[0].price;
+      }
+      return null;
+    }
+
+    function priceSyncAllowed(branchKey) {
+      return !!currentAdminUser && hasBranchAccess('makara') &&
+        ['makara', 'bosna', 'makarasur'].includes(branchKey) && hasBranchAccess(branchKey);
+    }
+
+    function renderPriceSyncBar() {
+      const bar = document.getElementById('pmPriceSyncBar');
+      const button = document.getElementById('pmPriceSyncButton');
+      const status = document.getElementById('pmPriceSyncStatus');
+      if (!bar || !button || !status) return;
+      const branch = activeBranchKey;
+      const allowed = priceSyncAllowed(branch);
+      bar.style.display = allowed ? 'flex' : 'none';
+      const sourceFresh = priceSyncSource && Date.now() - priceSyncSource.capturedAt < 15 * 60 * 1000;
+      button.disabled = !allowed || priceSyncBusy || priceSyncLoadedBranch !== branch ||
+        !priceSyncLoadedRows.length || (branch !== 'makara' && !sourceFresh);
+      button.textContent = branch === 'makara' ? 'Havzan fiyatlarını hazırla' : 'Havzan fiyatlarını bu şubeye uygula';
+      status.textContent = priceSyncMessages[branch] || (branch === 'makara'
+        ? 'Açık katalogdaki güncel fiyatları al ve web fiyat özetini yayınla.'
+        : sourceFresh ? ('Kaynak: Havzan • ' + priceSyncSource.rows.length + ' ürün') : 'Önce Havzan ürün yönetiminde fiyatları hazırla.');
+    }
+
+    function priceSyncSummary(rows, prices) {
+      return Object.fromEntries(rows.map(row => [String(row.docId), {
+        p: prices.has(row.docId) ? prices.get(row.docId) : row.price,
+        n: row.name
+      }]));
+    }
+
+    async function runPriceSync() {
+      const branch = activeBranchKey, branchDb = db;
+      if (!priceSyncAllowed(branch) || priceSyncBusy || priceSyncLoadedBranch !== branch || !priceSyncLoadedRows.length) return;
+      const rows = priceSyncLoadedRows.map(row => ({ ...row }));
+      if (!rows.every(row => row.docId && row.name && Number.isFinite(row.price) && row.price >= 0)) {
+        priceSyncMessages[branch] = 'Geçersiz ürün kaydı var; işlem durduruldu.';
+        renderPriceSyncBar();
+        return;
+      }
+
+      let matched = [], unmatched = [];
+      if (branch === 'makara') {
+        if (!window.confirm('Havzan: ' + rows.length + ' mevcut ürünün güncel fiyatlarını kaynak olarak al ve web fiyat özetini yayınla? Ürün fiyatları değişmeyecek.')) return;
+      } else {
+        if (!priceSyncSource || Date.now() - priceSyncSource.capturedAt >= 15 * 60 * 1000) return;
+        for (const row of rows) {
+          const price = priceSyncMatch(priceSyncSource.rows, row);
+          if (price === null) unmatched.push(row.name);
+          else matched.push({ row, price });
+        }
+        const changed = matched.filter(item => item.row.price !== item.price);
+        if (!matched.length) { priceSyncMessages[branch] = 'Eşleşen ürün bulunamadı.'; renderPriceSyncBar(); return; }
+        const preview = branch.toUpperCase() + ': ' + matched.length + ' ürün eşleşti, ' + changed.length +
+          ' fiyat değişecek, ' + unmatched.length + ' ürün eşleşmedi ve olduğu gibi kalacak. Yeni ürün eklenmeyecek.';
+        if (!window.confirm(preview + '\n\n' + (unmatched.length ? 'Eşleşmeyenler: ' + unmatched.join(', ') : '') + '\n\nUygulansın mı?')) return;
+      }
+
+      if (activeBranchKey !== branch || db !== branchDb) return;
+      priceSyncBusy = true;
+      priceSyncMessages[branch] = 'Yazılıyor; lütfen bekleyin…';
+      renderPriceSyncBar();
+      try {
+        const now = Date.now();
+        const prices = new Map(matched.map(item => [item.row.docId, item.price]));
+        const changed = matched.filter(item => item.row.price !== item.price);
+        if (changed.length + 2 > 500) throw new Error('Tek atomik işlem sınırı aşılıyor.');
+        const batch = branchDb.batch();
+        for (const item of changed) {
+          // update() creates no document and changes only price.
+          batch.update(branchDb.collection('products').doc(item.row.docId), { price: item.price });
+        }
+        // Replace the price map as a whole with this branch's existing product IDs.
+        // Never copy a foreign-branch product into this branch's summary.
+        batch.set(branchDb.collection('meta').doc('prices'), {
+          updatedAt: now, products: priceSyncSummary(rows, prices)
+        }, { mergeFields: ['updatedAt', 'products'] });
+        batch.set(branchDb.collection('meta').doc('menu'), {
+          updatedAt: now, by: 'patron', reason: branch === 'makara' ? 'price-summary' : 'price-sync-havzan'
+        }, { merge: true });
+        await batch.commit();
+        if (branch === 'makara') {
+          priceSyncSource = { capturedAt: now, rows };
+          priceSyncMessages[branch] = rows.length + ' Havzan ürünü hazırlandı ve web fiyat özeti yayınlandı.';
+        } else {
+          // Verify through the normal patron product-management loader.
+          if (activeBranchKey !== branch || db !== branchDb) {
+            priceSyncMessages[branch] = changed.length + ' fiyat kaydedildi; doğrulamak için şubeye dönün.';
+          } else {
+            await loadProductManagementData();
+            const actual = new Map(priceSyncLoadedRows.map(row => [row.docId, row.price]));
+            const verified = matched.filter(item => actual.get(item.row.docId) === item.price).length;
+            const full = verified === matched.length && actual.size === rows.length;
+            priceSyncMessages[branch] = changed.length + ' fiyat kaydedildi • ' + verified + '/' + matched.length +
+              ' eşleşme doğrulandı • ' + unmatched.length + ' eşleşmeyen ürün değişmedi' + (full ? '.' : ' (doğrulama eksik).');
+          }
+        }
+      } catch (error) {
+        console.error('Fiyat aktarımı:', error);
+        priceSyncMessages[branch] = 'Fiyat aktarımı tamamlanamadı: ' + String(error.message || error);
+      } finally {
+        priceSyncBusy = false;
+        renderPriceSyncBar();
+      }
+    }
+
     async function loadProductManagementData() {
       const body = document.getElementById('productManagementBody');
       if (!body) return;
 
       body.innerHTML = '<div class="pm-loading"><div class="pm-spinner"></div><span>Veriler yükleniyor...</span></div>';
+      const loadedBranch = activeBranchKey, loadedDb = db;
+      priceSyncLoadedBranch = null;
+      priceSyncLoadedRows = [];
+      renderPriceSyncBar();
 
       if (!db || typeof db.collection !== 'function') {
         body.innerHTML = '<div class="pm-empty" style="color:#ef4444;">Firebase bağlantısı kurulamadı.</div>';
@@ -8385,6 +8538,7 @@
           db.collection('products').orderBy('name').get()
         ]);
 
+        if (loadedBranch !== activeBranchKey || loadedDb !== db) return;
         productAdminCategories = [];
         productAdminProducts = [];
 
@@ -8410,7 +8564,12 @@
           });
         });
 
+        priceSyncLoadedBranch = loadedBranch;
+        priceSyncLoadedRows = productAdminProducts.map(row => ({
+          docId: row.docId, id: row.id, name: row.name, price: row.price
+        }));
         renderProductManagement();
+        renderPriceSyncBar();
       } catch (err) {
         console.error('PM yüklenemedi:', err);
         body.innerHTML = '<div class="pm-empty" style="color:#ef4444;">Veriler yüklenirken hata oluştu. Lütfen yenileyin.</div>';
@@ -18463,6 +18622,10 @@
               </svg>
             </button>
           </div>
+        </div>
+        <div id="pmPriceSyncBar" style="display:none; align-items:center; flex-wrap:wrap; gap:8px; padding:10px 16px; background:#f8fafc; border-bottom:1px solid #e2e8f0;">
+          <button id="pmPriceSyncButton" type="button" class="pm-gorsel-btn" onclick="runPriceSync()" disabled>Fiyat eşitle</button>
+          <span id="pmPriceSyncStatus" role="status" aria-live="polite" style="font-size:12px; color:#475569; flex:1 1 200px;"></span>
         </div>
         <!-- Body: JS tarafından doldurulur -->
         <div id="productManagementBody" class="pm-body">

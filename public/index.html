@@ -8663,18 +8663,16 @@
       const btn = document.getElementById(`pm-save-btn-${index}`);
       if (btn) { btn.disabled = true; btn.textContent = '...'; }
       try {
-        await db.collection('products').doc(p.docId).update({
-          name: p.name || '',
-          price: parseFloat(p.price) || 0
-        });
-        bumpMenuVersion('product');
-        // Sitenin okuduğu tek fiyat kaydı (meta/prices): makara.network fiyatı buradan gösterir
-        try {
-          var priceEntry = {};
-          priceEntry[String(p.docId)] = { p: parseFloat(p.price) || 0, n: p.name || '' };
-          db.collection('meta').doc('prices').set({ updatedAt: Date.now(), products: priceEntry }, { merge: true })
-            .catch(function(err) { console.warn('Fiyat kaydı yazılamadı:', err); });
-        } catch (_) {}
+        const price = Number(p.price);
+        if (!Number.isFinite(price) || price < 0) throw new Error('Geçersiz fiyat');
+        const updatedAt = Date.now();
+        const priceEntry = { [String(p.docId)]: { p: price, n: p.name || '' } };
+        // Aynı şubenin ürün, fiyat ve menü versiyonu tek atomik commit ile güncellenir.
+        const batch = db.batch();
+        batch.update(db.collection('products').doc(p.docId), { name: p.name || '', price });
+        batch.set(db.collection('meta').doc('prices'), { updatedAt, products: priceEntry }, { merge: true });
+        batch.set(db.collection('meta').doc('menu'), { updatedAt, by: 'patron', reason: 'product' }, { merge: true });
+        await batch.commit();
         if (btn) {
           btn.disabled = false;
           btn.textContent = '✓';
